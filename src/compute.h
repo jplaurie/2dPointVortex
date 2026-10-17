@@ -2,7 +2,14 @@
 #define POINT_VORTEX_COMPUTE_H
 #include "vortex.h"
 #include <array>
+#include <stdexcept>
 #include <vector>
+
+// A trial Runge--Kutta stage can leave the domain even when the accepted state is valid.
+class TrialDomainError : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
 
 void validatePeriodicCirculation(const std::vector<double> &circulation);
 void validateDiskPositions(const std::vector<double> &x, const std::vector<double> &y,

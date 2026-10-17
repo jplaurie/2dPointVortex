@@ -27,7 +27,8 @@ class DiagnosticsWriter {
 };
 void writeRunProvenance(const SimParams &params, const std::string &parameterFile,
                         const std::string &backend, const std::string &runtimeDetails,
-                        double startTime, std::size_t startFrame, bool restarting);
+                        double startTime, std::size_t startFrame, bool restarting,
+                        std::size_t startingPopulation, double startingTimeStep);
 void printDiagnostics(double time, std::size_t steps, const Invariants &current,
                       const Invariants &initial, BoundaryKind boundary,
                       const Invariants &segmentReference, std::size_t removedPairs,

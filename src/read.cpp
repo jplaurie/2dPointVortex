@@ -281,6 +281,9 @@ void validateGeometry(const SimParams &params) {
     if (params.boundary != BoundaryKind::infinite && params.coreRadius != 0.0) {
         throw std::invalid_argument("non-infinite geometries currently require coreRadius 0");
     }
+    if (isPeriodicY(params.boundary) && params.periodicImageLayers < minimumPeriodicImageLayers)
+        throw std::invalid_argument(
+            "periodicImageLayers must be between 6 and 64 for periodic geometry");
 }
 
 void validateDipoleSettings(const SimParams &params) {

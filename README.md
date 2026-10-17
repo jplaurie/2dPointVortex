@@ -115,6 +115,7 @@ Useful configuration options:
 |---|---:|---|
 | `POINT_VORTEX_OPENMP` | `ON` | Enable OpenMP when the compiler supports it |
 | `POINT_VORTEX_MPI` | `ON` | Build `point_vortex_mpi` when MPI is found |
+| `POINT_VORTEX_MPI_TESTS` | `OFF` | Add the two-rank MPI validation matrix to CTest |
 | `POINT_VORTEX_CUDA` | `ON` | Build the FP64 and mixed-precision CUDA executables when CUDA is found |
 | `POINT_VORTEX_CUDA_ARCHITECTURES` | `120` | CUDA target architecture; override for another GPU, e.g. `89` |
 | `POINT_VORTEX_CUDA_TESTS` | `OFF` | Add the GPU-backed FP64 and mixed-precision validation matrices to CTest |
@@ -374,6 +375,11 @@ $M=\texttt{periodicImageLayers}$. Larger $M$ retains more periodic image
 layers at greater $O(N^2M)$ cost. This is the
 [Weiss–McWilliams square-torus construction](https://atoc.colorado.edu/~jweiss/website/publications/WeissMcWilliams1991.pdf).
 
+The periodic geometry requires `periodicImageLayers` between 6 and 64 (default 8).
+Six layers bring the omitted velocity terms below FP64 roundoff on the fundamental box;
+smaller counts are rejected because the complementary sums and Hamiltonian can otherwise
+report energy drift that cannot be reduced by decreasing the integration timestep.
+
 ### Circular disk
 
 For `boundaryCondition disk`, let $R=\texttt{diskRadius}$, require
@@ -430,6 +436,14 @@ large-scale dissipation when like-signed vortices have clustered into separated
 regions. The same `dipoleReinjection` setting applies to lower- and upper-cutoff
 events. Diagnostics report their combined count in `removed_pairs` and the
 upper-cutoff subset in `removed_upper_pairs`.
+
+For permanent removal (`dipoleReinjection none`) in a periodic box, only pairs with exactly
+equal-and-opposite circulations are eligible, preserving the required zero total circulation.
+With reinjection, unequal opposite-sign strengths remain eligible because their original
+circulations are restored. Matching uses a spatial nearest-neighbor search and a heap with
+`O(N)` storage, preserving global closest-first order and index-based ties without storing
+every possible pair. Search time depends on the spatial distribution and can degrade for
+degenerate configurations.
 
 Without removal events, circulation and Hamiltonian are reported for every
 geometry. The diagnostics additionally treat both linear impulses as relevant
@@ -494,7 +508,9 @@ runs/periodic_n400/
 ├── checkpoints/
 ├── resolved_parameters.txt
 └── segments/
-    └── segment_00000001/resolved_parameters.txt
+    └── segment_00000001/
+        ├── resolved_parameters.txt
+        └── input_parameters.txt
 ```
 
 `resolved_parameters.txt` records the validated settings, resolved output paths, selected
@@ -504,6 +520,16 @@ invocation even when the top-level record is updated. A run directory that alrea
 output is rejected by default. Set `overwriteRun true` only when intentionally replacing its
 trajectory, diagnostics, checkpoints, and provenance records; unrelated files in that directory
 are not removed.
+
+Records include adaptive tolerances, timestep bounds, the actual starting population (`N`),
+the requested population (`requestedN`), and the timestep restored or selected at startup.
+Each segment also preserves a copy of the original parameter file. Inputs at managed output
+destinations, or inside the `checkpoints/` and `segments/` trees, are rejected before cleanup.
+Branch a restart into a new run directory to preserve its source checkpoint.
+
+Hamiltonian pair sums use OpenMP when enabled. MPI computes each energy once on root and
+broadcasts the result; CUDA diagnostics use the parallel CPU implementation. Set
+`diagnosticsTime` independently when energy calculations are a significant part of runtime.
 
 Every backend writes the same portable formats:
 
@@ -575,6 +601,12 @@ dependencies are installed. The CUDA tests cover every geometry with both integr
 test additionally covers a checkpoint/restart plus dipole-removal/reinjection workflow. To
 register them with CTest, configure with `-DPOINT_VORTEX_CUDA_TESTS=ON` on a machine with an
 accessible NVIDIA GPU.
+
+With `-DPOINT_VORTEX_MPI_TESTS=ON`, CTest registers the two-rank backend matrix under the `mpi` label.
+Use `ctest --test-dir build/release -LE 'mpi|cuda'` for checks that need neither an MPI launch
+nor a GPU. Regression coverage includes adaptive disk-domain recovery, input preservation,
+periodic neutrality, converged image sums, parallel energies, and spatial dipole matching
+against a small all-pairs reference.
 
 ## Limitations
 

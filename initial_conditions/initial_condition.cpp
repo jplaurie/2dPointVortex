@@ -83,7 +83,7 @@ VortexSystem makeRandom(const InitialConditionOptions &options) {
                 vortices.y[i] = (2.0 * unit(generator) - 1.0) * halfWidthY;
             }
             accepted = true;
-            for (std::size_t j = 0; j < i; ++j)
+            for (std::size_t j = 0; options.minimumSeparation > 0.0 && j < i; ++j)
                 if (distance(vortices, i, j, options) < options.minimumSeparation) {
                     accepted = false;
                     break;
@@ -200,7 +200,8 @@ void validateInitialCondition(const VortexSystem &vortices,
         std::abs(totalCirculation) >
             1e-12 * static_cast<double>(vortices.size()) * options.circulationMagnitude)
         throw std::invalid_argument("periodic initial condition must have zero circulation");
-    if (minimumVortexSeparation(vortices, options) < options.minimumSeparation)
+    if (options.minimumSeparation > 0.0 &&
+        minimumVortexSeparation(vortices, options) < options.minimumSeparation)
         throw std::invalid_argument("initial condition violates minimum separation");
 }
 

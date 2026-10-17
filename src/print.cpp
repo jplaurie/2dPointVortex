@@ -74,7 +74,8 @@ namespace {
 void writeRecord(const std::filesystem::path &path, const SimParams &params,
                  const std::string &parameterFile, const std::string &backend,
                  const std::string &runtimeDetails, double startTime, std::size_t startFrame,
-                 bool restarting, const std::filesystem::path &segment) {
+                 bool restarting, const std::filesystem::path &segment,
+                 std::size_t startingPopulation, double startingTimeStep) {
     const auto absolutePath = [](const std::string &value) {
         return value.empty() ? std::string{}
                              : std::filesystem::absolute(value).lexically_normal().string();
@@ -93,8 +94,14 @@ void writeRecord(const std::filesystem::path &path, const SimParams &params,
            << "start_frame " << startFrame << '\n'
            << "restarting " << restarting << '\n'
            << "restart_file " << std::quoted(absolutePath(params.restartFile)) << '\n'
-           << "N " << params.vortexCount << '\n'
+           << "N " << startingPopulation << '\n'
+           << "requestedN " << params.vortexCount << '\n'
            << "timeStep " << params.timeStep << '\n'
+           << "startingTimeStep " << startingTimeStep << '\n'
+           << "absoluteTolerance " << params.absoluteTolerance << '\n'
+           << "relativeTolerance " << params.relativeTolerance << '\n'
+           << "minimumTimeStep " << params.minimumTimeStep << '\n'
+           << "maximumTimeStep " << params.maximumTimeStep << '\n'
            << "endTime " << params.endTime << '\n'
            << "outputTime " << params.outputTime << '\n'
            << "diagnosticsTime " << params.diagnosticsInterval() << '\n'
@@ -131,7 +138,8 @@ void writeRecord(const std::filesystem::path &path, const SimParams &params,
 } // namespace
 void writeRunProvenance(const SimParams &params, const std::string &parameterFile,
                         const std::string &backend, const std::string &runtimeDetails,
-                        double startTime, std::size_t startFrame, bool restarting) {
+                        double startTime, std::size_t startFrame, bool restarting,
+                        std::size_t startingPopulation, double startingTimeStep) {
     const std::filesystem::path root = runPaths(params).directory;
     const auto segments = root / "segments";
     std::filesystem::create_directories(segments);
@@ -143,10 +151,11 @@ void writeRunProvenance(const SimParams &params, const std::string &parameterFil
         if (std::filesystem::create_directory(segment))
             break;
     }
+    std::filesystem::copy_file(parameterFile, segment / "input_parameters.txt");
     writeRecord(segment / "resolved_parameters.txt", params, parameterFile, backend, runtimeDetails,
-                startTime, startFrame, restarting, segment);
+                startTime, startFrame, restarting, segment, startingPopulation, startingTimeStep);
     writeRecord(root / "resolved_parameters.txt", params, parameterFile, backend, runtimeDetails,
-                startTime, startFrame, restarting, segment);
+                startTime, startFrame, restarting, segment, startingPopulation, startingTimeStep);
 }
 void printDiagnostics(double time, std::size_t steps, const Invariants &current,
                       const Invariants &initial, BoundaryKind boundary,

@@ -31,6 +31,7 @@ boundaryCondition periodic
 boxLengthX 1.0
 boxLengthY 1.0
 periodicImageLayers 8
+# Periodic geometry requires 6..64 layers so image truncation is below FP64 roundoff.
 randomSeed 1234567
 # diskRadius is used only by the disk geometry.
 diskRadius 1.0

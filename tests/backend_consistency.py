@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 
-def run(command, directory, geometry, rows, end, integrator='rk4'):
+def run(command, directory, geometry, rows, end, integrator='rk4', extra=''):
     directory.mkdir()
     initial = directory / 'initial.dat'
     initial.write_text(''.join(f'{x:.17g} {y:.17g} {gamma:.17g}\n' for x, y, gamma in rows))
@@ -22,7 +22,7 @@ def run(command, directory, geometry, rows, end, integrator='rk4'):
         f'boundaryCondition {geometry}\n'
         f'endTime {end}\nintegrator {integrator}\ntimeStep 0.001\noutputTime 0.002\n'
         'diagnosticsTime 0.001\ncheckpointTime 0.003\nnumThreads 2\n'
-        f'runDirectory {directory}\n')
+        f'runDirectory {directory}\n' + extra)
     result = subprocess.run([*command, str(params)], text=True, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -69,6 +69,18 @@ def main(cpu, backend):
             for filename in ('trajectory.csv', 'diagnostics.csv'):
                 compare(left / filename, right / filename)
             print(f'{geometry}_dopri: matched CPU reference', flush=True)
+        for label, command in [('cpu', [cpu]), ('backend', backend)]:
+            directory = root / ('disk_recovery_' + label)
+            run(command, directory, 'disk', [(.99, 0, 1)], .1, 'dopri5',
+                'timeStep 0.1\noutputTime 0.1\ndiagnosticsTime 0.1\ncheckpointTime 0.1\n')
+            with (directory / 'trajectory.csv').open() as stream:
+                final = list(csv.DictReader(stream))[-1]
+            angle = .1 / (2 * math.pi * (1 - .99 ** 2))
+            assert abs(float(final['x']) - .99 * math.cos(angle)) < 2e-8
+            assert abs(float(final['y']) - .99 * math.sin(angle)) < 2e-8
+        compare(root / 'disk_recovery_cpu/trajectory.csv',
+                root / 'disk_recovery_backend/trajectory.csv')
+        print('adaptive disk trial recovery: matched analytic solution', flush=True)
     print('all backend consistency tests passed')
 
 

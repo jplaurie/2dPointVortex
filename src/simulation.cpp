@@ -241,8 +241,29 @@ void validateCheckpointDestination(const RunPaths &paths, std::size_t index,
                                    const std::string &parameterFile, const SimParams &params) {
     const std::filesystem::path destination = checkpointPath(paths.checkpoints, index);
     protectInputFiles(destination, parameterFile, params);
+    protectInputFiles(destination.string() + ".tmp", parameterFile, params);
     if (sameFile(destination, paths.trajectory) || sameFile(destination, paths.diagnostics))
         throw std::runtime_error("checkpoint and CSV output paths must be different");
+}
+
+void protectManagedInputs(const RunPaths &paths, const std::string &parameterFile,
+                          const SimParams &params) {
+    const auto record = paths.directory / "resolved_parameters.txt";
+    protectInputFiles(record, parameterFile, params);
+    protectInputFiles(record.string() + ".tmp", parameterFile, params);
+    for (const auto &tree : {paths.checkpoints, paths.directory / "segments"}) {
+        const auto canonicalTree = std::filesystem::weakly_canonical(tree);
+        for (const std::string &input :
+             {parameterFile, params.initialConditionFile, params.restartFile}) {
+            if (input.empty())
+                continue;
+            const auto canonicalInput = std::filesystem::weakly_canonical(input);
+            const auto mismatch = std::mismatch(canonicalTree.begin(), canonicalTree.end(),
+                                                canonicalInput.begin(), canonicalInput.end());
+            if (mismatch.first == canonicalTree.end())
+                throw std::runtime_error("managed output directory contains input file: " + input);
+        }
+    }
 }
 
 struct RunWriters {
@@ -263,6 +284,7 @@ RunWriters openRunWriters(const RunPaths &paths, const SimParams &params,
 
     protectInputFiles(trajectoryPath, parameterFile, params);
     protectInputFiles(diagnosticsPath, parameterFile, params);
+    protectManagedInputs(paths, parameterFile, params);
     validateCheckpointDestination(paths, firstCheckpointIndex, parameterFile, params);
 
     if (hasManagedRunOutput(paths)) {
@@ -404,7 +426,7 @@ class SimulationRunner {
             writeCheckpoint();
         if (backendIsRoot())
             writeRunProvenance(params_, parameterFile_, backendName(), backendRuntimeDetails(),
-                               time_, eventIndex_, restarting_);
+                               time_, eventIndex_, restarting_, vortices_.size(), timeStep_);
     }
 
     [[nodiscard]] double nextStepSize() const {

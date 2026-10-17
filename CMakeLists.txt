@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(PointVortex VERSION 0.1.0 LANGUAGES CXX)
 option(POINT_VORTEX_OPENMP "Enable OpenMP acceleration" ON)
 option(POINT_VORTEX_MPI "Build the MPI backend" ON)
+option(POINT_VORTEX_MPI_TESTS "Run two-rank MPI tests with CTest" OFF)
 option(POINT_VORTEX_CUDA "Build the CUDA backend" ON)
 option(POINT_VORTEX_CUDA_TESTS "Run GPU-backed CUDA tests with CTest" OFF)
 set(POINT_VORTEX_CUDA_ARCHITECTURES "120" CACHE STRING
@@ -117,6 +118,14 @@ if(BUILD_TESTING)
     add_test(NAME point_vortex_output_tests
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/output_integration.py
                      $<TARGET_FILE:point_vortex_cpu>)
+    if(POINT_VORTEX_MPI_TESTS AND TARGET point_vortex_mpi AND MPIEXEC_EXECUTABLE)
+      add_test(NAME point_vortex_mpi_tests
+               COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/backend_consistency.py
+                       $<TARGET_FILE:point_vortex_cpu> ${MPIEXEC_EXECUTABLE}
+                       ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                       $<TARGET_FILE:point_vortex_mpi> ${MPIEXEC_POSTFLAGS})
+      set_tests_properties(point_vortex_mpi_tests PROPERTIES LABELS "mpi")
+    endif()
     if(POINT_VORTEX_CUDA_TESTS)
       if(TARGET point_vortex_cuda)
         add_test(NAME point_vortex_cuda_tests

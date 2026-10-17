@@ -1,4 +1,5 @@
 #include "compute.h"
+#include "params.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -45,7 +46,7 @@ void validateDiskPositions(const std::vector<double> &x, const std::vector<doubl
         throw std::invalid_argument("vortex position arrays have different lengths");
     for (std::size_t i = 0; i < x.size(); ++i)
         if (x[i] * x[i] + y[i] * y[i] >= radiusSquared)
-            throw std::invalid_argument("vortex lies on or outside the disk");
+            throw TrialDomainError("vortex lies on or outside the disk");
 }
 
 InfinitePlaneKernel::InfinitePlaneKernel(double coreRadius)
@@ -125,17 +126,28 @@ Invariants computeInvariants(const VortexSystem &vortices, double coreRadius) {
             "core radius is negative or outside the supported numeric range");
     Invariants invariants = computeMoments(vortices);
     const double epsilonSquared = coreRadius * coreRadius;
+    double energy = 0.0;
+    int singularPair = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8) if (vortices.size() >= 256) reduction(+ : energy)    \
+    reduction(| : singularPair)
+#endif
     for (std::size_t i = 0; i < vortices.size(); ++i) {
         for (std::size_t j = i + 1; j < vortices.size(); ++j) {
             const double dx = vortices.x[i] - vortices.x[j];
             const double dy = vortices.y[i] - vortices.y[j];
             const double r2 = dx * dx + dy * dy + epsilonSquared;
-            if (r2 == 0.0)
-                throw std::runtime_error("coincident vortices");
-            invariants.hamiltonian -= vortices.circulation[i] * vortices.circulation[j] *
-                                      std::log(r2) / (4.0 * std::numbers::pi);
+            if (r2 == 0.0) {
+                singularPair = 1;
+                continue;
+            }
+            energy -= vortices.circulation[i] * vortices.circulation[j] * std::log(r2) /
+                      (4.0 * std::numbers::pi);
         }
     }
+    if (singularPair)
+        throw std::runtime_error("coincident vortices");
+    invariants.hamiltonian = energy;
     if (!std::isfinite(invariants.hamiltonian))
         throw std::runtime_error("non-finite Hamiltonian; check input scales");
     return invariants;
@@ -157,6 +169,11 @@ double PeriodicXKernel::hamiltonian(const VortexSystem &vortices) const {
     vortices.validate();
     double value = 0.0;
     const double waveNumber = 2.0 * std::numbers::pi / lengthX_;
+    int singularPair = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8) if (vortices.size() >= 256) reduction(+ : value)     \
+    reduction(| : singularPair)
+#endif
     for (std::size_t i = 0; i < vortices.size(); ++i) {
         for (std::size_t j = i + 1; j < vortices.size(); ++j) {
             const double scaledX =
@@ -168,8 +185,10 @@ double PeriodicXKernel::hamiltonian(const VortexSystem &vortices) const {
                 const double sinhHalfY = std::sinh(0.5 * scaledY);
                 const double sinHalfX = std::sin(0.5 * scaledX);
                 const double denominator = 2.0 * (sinhHalfY * sinhHalfY + sinHalfX * sinHalfX);
-                if (denominator == 0.0)
-                    throw std::runtime_error("coincident singly periodic vortices");
+                if (denominator == 0.0) {
+                    singularPair = 1;
+                    continue;
+                }
                 logDenominator = std::log(denominator);
             } else {
                 // Factor exp(|Y|)/2 out of cosh(Y)-cos(X) to avoid overflow.
@@ -181,6 +200,8 @@ double PeriodicXKernel::hamiltonian(const VortexSystem &vortices) const {
                      (4.0 * std::numbers::pi);
         }
     }
+    if (singularPair)
+        throw std::runtime_error("coincident singly periodic vortices");
     return value;
 }
 void PeriodicXKernel::evaluateRange(const std::vector<double> &x, const std::vector<double> &y,
@@ -238,7 +259,7 @@ PeriodicBoxKernel::PeriodicBoxKernel(double lengthX, double lengthY, int imageLa
     : lengthX_(lengthX), lengthY_(lengthY), imageLayers_(imageLayers) {
     if (!(lengthX > 0.0) || !(lengthY > 0.0) || !std::isfinite(lengthX) ||
         !std::isfinite(lengthY) || !std::isfinite(2.0 * std::numbers::pi / lengthX) ||
-        imageLayers < 0 || imageLayers > 64)
+        imageLayers < minimumPeriodicImageLayers || imageLayers > 64)
         throw std::invalid_argument("invalid periodic-box parameters");
     if (std::abs(lengthX - lengthY) > 1e-13 * std::max(lengthX, lengthY))
         throw std::invalid_argument("Weiss-McWilliams kernel requires a square periodic box");
@@ -251,25 +272,37 @@ double PeriodicBoxKernel::hamiltonian(const VortexSystem &vortices) const {
         const double magnitude = std::abs(argument);
         return magnitude + std::log1p(std::exp(-2.0 * magnitude)) - std::log(2.0);
     };
+    std::vector<double> imageConstants(2 * imageLayers_ + 1);
+    for (int image = -imageLayers_; image <= imageLayers_; ++image)
+        imageConstants[image + imageLayers_] = logCosh(2.0 * std::numbers::pi * image);
+    int singularPair = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8) if (vortices.size() >= 256) reduction(+ : value)     \
+    reduction(| : singularPair)
+#endif
     for (std::size_t i = 0; i < vortices.size(); ++i) {
         for (std::size_t j = i + 1; j < vortices.size(); ++j) {
             const double dx = waveNumber * std::remainder(vortices.x[i] - vortices.x[j], lengthX_);
             const double dy = waveNumber * std::remainder(vortices.y[i] - vortices.y[j], lengthY_);
             // The quadratic term fixes the conditionally convergent lattice-sum limit.
             double pairEnergy = -dx * dx / (2.0 * std::numbers::pi);
+            const double sinHalf = std::sin(0.5 * dy);
             for (int image = -imageLayers_; image <= imageLayers_; ++image) {
                 const double shifted = dx - 2.0 * std::numbers::pi * image;
                 const double sinhHalf = std::sinh(0.5 * shifted);
-                const double sinHalf = std::sin(0.5 * dy);
                 const double denominator = 2.0 * (sinhHalf * sinhHalf + sinHalf * sinHalf);
-                if (denominator == 0.0)
-                    throw std::runtime_error("coincident periodic vortices");
-                pairEnergy += std::log(denominator) - logCosh(2.0 * std::numbers::pi * image);
+                if (denominator == 0.0) {
+                    singularPair = 1;
+                    continue;
+                }
+                pairEnergy += std::log(denominator) - imageConstants[image + imageLayers_];
             }
             value -= vortices.circulation[i] * vortices.circulation[j] * pairEnergy /
                      (4.0 * std::numbers::pi);
         }
     }
+    if (singularPair)
+        throw std::runtime_error("coincident periodic vortices");
     return value;
 }
 void PeriodicBoxKernel::evaluateRange(const std::vector<double> &x, const std::vector<double> &y,
@@ -334,11 +367,15 @@ DiskKernel::DiskKernel(double radius) : radius_(radius), radiusSquared_(radius *
 }
 double DiskKernel::hamiltonian(const VortexSystem &vortices) const {
     vortices.validate();
+    validateDiskPositions(vortices.x, vortices.y, radiusSquared_);
     double value = 0.0;
+    int singularPair = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8) if (vortices.size() >= 256) reduction(+ : value)     \
+    reduction(| : singularPair)
+#endif
     for (std::size_t i = 0; i < vortices.size(); ++i) {
         const double ri2 = vortices.x[i] * vortices.x[i] + vortices.y[i] * vortices.y[i];
-        if (ri2 >= radiusSquared_)
-            throw std::invalid_argument("vortex outside disk");
         value += vortices.circulation[i] * vortices.circulation[i] *
                  std::log((radiusSquared_ - ri2) / radius_) / (4.0 * std::numbers::pi);
         for (std::size_t j = i + 1; j < vortices.size(); ++j) {
@@ -348,12 +385,16 @@ double DiskKernel::hamiltonian(const VortexSystem &vortices) const {
             const double cross = vortices.y[i] * vortices.x[j] - vortices.x[i] * vortices.y[j];
             const double denominator =
                 (radiusSquared_ - dot) * (radiusSquared_ - dot) + cross * cross;
-            if (numerator == 0.0)
-                throw std::runtime_error("coincident vortices in disk");
+            if (numerator == 0.0) {
+                singularPair = 1;
+                continue;
+            }
             value -= vortices.circulation[i] * vortices.circulation[j] *
                      std::log(numerator / denominator) / (4.0 * std::numbers::pi);
         }
     }
+    if (singularPair)
+        throw std::runtime_error("coincident vortices in disk");
     return value;
 }
 void DiskKernel::evaluateRange(const std::vector<double> &x, const std::vector<double> &y,

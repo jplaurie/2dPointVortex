@@ -63,7 +63,7 @@ struct DeviceGeometry {
     int periodicImageLayers;
 };
 
-__device__ inline void setFailure(int *failure) { atomicExch(failure, 1); }
+__device__ inline void setFailure(int *failure) { atomicOr(failure, 1); }
 
 template <BoundaryKind boundary>
 __device__ __forceinline__ void accumulateInteraction(
@@ -189,10 +189,13 @@ __global__ void velocityKernel(const double *x, const double *y, const float *ga
     if (target >= end)
         return;
     const double targetX = x[target], targetY = y[target];
-    if (!isfinite(targetX) || !isfinite(targetY) ||
-        (boundary == BoundaryKind::disk &&
-         targetX * targetX + targetY * targetY >= geometry.diskRadius * geometry.diskRadius)) {
+    if (!isfinite(targetX) || !isfinite(targetY)) {
         setFailure(failure);
+        return;
+    }
+    if (boundary == BoundaryKind::disk &&
+        targetX * targetX + targetY * targetY >= geometry.diskRadius * geometry.diskRadius) {
+        atomicOr(failure, 2);
         return;
     }
 
@@ -237,9 +240,10 @@ __global__ void validateStateKernel(const double *x, const double *y, std::size_
     if (index >= count)
         return;
     const double px = x[index], py = y[index];
-    if (!isfinite(px) || !isfinite(py) ||
-        (boundary == BoundaryKind::disk && px * px + py * py >= diskRadiusSquared))
+    if (!isfinite(px) || !isfinite(py))
         setFailure(failure);
+    else if (boundary == BoundaryKind::disk && px * px + py * py >= diskRadiusSquared)
+        atomicOr(failure, 2);
 }
 
 __global__ void makeStageKernel(double *x, double *y, const double *initialX,
@@ -465,7 +469,15 @@ class CudaMixedKernel final : public VelocityKernel, public DeviceStepper {
                            deviceStageY_[0].get(), 0, stateCount_);
         unsigned rejected = 0;
         for (;;) {
-            makeDopriStages(dt);
+            try {
+                makeDopriStages(dt);
+            } catch (const TrialDomainError &) {
+                if (dt <= minimumTimeStep || ++rejected > 32)
+                    throw std::runtime_error(
+                        "adaptive CUDA integrator could not keep trial stages inside the domain");
+                dt = std::max(minimumTimeStep, dt * 0.2);
+                continue;
+            }
             const double error = dopriError(dt, absoluteTolerance, relativeTolerance);
             const double factor =
                 error == 0.0 ? 5.0 : std::clamp(0.9 * std::pow(error, -0.2), 0.2, 5.0);
@@ -559,6 +571,8 @@ class CudaMixedKernel final : public VelocityKernel, public DeviceStepper {
         int failure = 0;
         cudaCheck(cudaMemcpy(&failure, deviceFailure_.get(), sizeof(int), cudaMemcpyDeviceToHost),
                   "read CUDA mixed validation flag");
+        if (failure == 2)
+            throw TrialDomainError("trial vortex stage lies on or outside the disk");
         if (failure)
             throw std::runtime_error(std::string(operation) +
                                      ": non-finite, coincident, or out-of-domain vortex state");

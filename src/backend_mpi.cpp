@@ -32,12 +32,16 @@ class MpiKernel final : public VelocityKernel {
         int localFailure = 0;
         try {
             local_->evaluateRange(x, y, circulation, local, localBegin, localEnd);
-        } catch (const std::exception &) {
+        } catch (const TrialDomainError &) {
             localFailure = 1;
+        } catch (const std::exception &) {
+            localFailure = 2;
         }
         int anyFailure = 0;
         MPI_Allreduce(&localFailure, &anyFailure, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        if (anyFailure)
+        if (anyFailure == 1)
+            throw TrialDomainError("trial vortex stage lies on or outside the disk");
+        if (anyFailure != 0)
             throw std::runtime_error("velocity evaluation failed on one or more MPI ranks");
         velocity.resize(x.size());
         MPI_Allreduce(local.x.data(), velocity.x.data(), static_cast<int>(x.size()), MPI_DOUBLE,
@@ -47,7 +51,21 @@ class MpiKernel final : public VelocityKernel {
     }
 
     double hamiltonian(const VortexSystem &state) const override {
-        return local_->hamiltonian(state);
+        // Every rank needs the reference energy, but only root needs to compute it.
+        double value = 0.0;
+        int failed = 0;
+        if (rank == 0) {
+            try {
+                value = local_->hamiltonian(state);
+            } catch (const std::exception &) {
+                failed = 1;
+            }
+        }
+        MPI_Bcast(&failed, 1, MPI_INT, 0, MPI_COMM_WORLD);
+        if (failed)
+            throw std::runtime_error("Hamiltonian evaluation failed on MPI root");
+        MPI_Bcast(&value, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+        return value;
     }
 
   private:

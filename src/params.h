@@ -13,6 +13,8 @@ enum class IntegratorKind : std::uint8_t { rk4, dopri5 };
 enum class ReinjectionMode : std::uint8_t { none, independent, paired };
 enum class InitialConditionKind : std::uint8_t { random, ring, single, dipole, file };
 enum class BoundaryKind : std::uint8_t { infinite, periodic_x, periodic, disk };
+// Below this count the complementary velocity sums and energy differ appreciably.
+inline constexpr int minimumPeriodicImageLayers = 6;
 
 namespace parameter_detail {
 template <typename Enum> struct EnumTraits;

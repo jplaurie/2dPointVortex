@@ -133,6 +133,14 @@ def main(cpu: Path, mixed: Path) -> None:
         assert (resumed / "trajectory.csv").exists()
         assert (resumed / "diagnostics.csv").exists()
         print("restart/dipole workflow: passed", flush=True)
+        recovery = root / 'disk_recovery'
+        run(mixed, recovery, [(0.99, 0.0, 1.0)], 'disk', 'dopri5', .1, .1)
+        with (recovery / 'trajectory.csv').open() as stream:
+            final = list(csv.DictReader(stream))[-1]
+        angle = .1 / (2 * math.pi * (1 - .99 ** 2))
+        assert abs(float(final['x']) - .99 * math.cos(angle)) < 2e-5
+        assert abs(float(final['y']) - .99 * math.sin(angle)) < 2e-5
+        print('adaptive disk trial recovery: matched analytic solution', flush=True)
     print("mixed-precision CUDA consistency check passed")
 
 

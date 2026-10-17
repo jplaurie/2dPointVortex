@@ -69,11 +69,13 @@ __global__ void velocityKernel(const double *x, const double *y, const double *g
         begin + static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (target >= end)
         return;
-    if (!isfinite(x[target]) || !isfinite(y[target]) ||
-        (geometry.boundary == BoundaryKind::disk &&
-         x[target] * x[target] + y[target] * y[target] >=
-             geometry.diskRadius * geometry.diskRadius)) {
-        atomicExch(failure, 1);
+    if (!isfinite(x[target]) || !isfinite(y[target])) {
+        atomicOr(failure, 1);
+        return;
+    }
+    if (geometry.boundary == BoundaryKind::disk && x[target] * x[target] + y[target] * y[target] >=
+                                                       geometry.diskRadius * geometry.diskRadius) {
+        atomicOr(failure, 2);
         return;
     }
     constexpr double inverseTwoPi = 0.15915494309189533576888376337251;
@@ -100,7 +102,7 @@ __global__ void velocityKernel(const double *x, const double *y, const double *g
             const double dy = y[target] - y[source];
             const double denominator = dx * dx + dy * dy + geometry.coreRadiusSquared;
             if (denominator == 0.0) {
-                atomicExch(failure, 1);
+                atomicOr(failure, 1);
                 continue;
             }
             const double coefficient = inverseTwoPi * gamma[source] / denominator;
@@ -119,7 +121,7 @@ __global__ void velocityKernel(const double *x, const double *y, const double *g
                 const double sinHalfX = sin(0.5 * scaledX);
                 const double denominator = 2.0 * (sinhHalfY * sinhHalfY + sinHalfX * sinHalfX);
                 if (denominator == 0.0) {
-                    atomicExch(failure, 1);
+                    atomicOr(failure, 1);
                     continue;
                 }
                 sinhRatio = sinh(scaledY) / denominator;
@@ -149,7 +151,7 @@ __global__ void velocityKernel(const double *x, const double *y, const double *g
                 const double denominatorU = 2.0 * (sinhHalfX * sinhHalfX + sinHalfY * sinHalfY);
                 const double denominatorV = 2.0 * (sinhHalfY * sinhHalfY + sinHalfX * sinHalfX);
                 if (denominatorU == 0.0 || denominatorV == 0.0) {
-                    atomicExch(failure, 1);
+                    atomicOr(failure, 1);
                     continue;
                 }
                 velocityX -= periodicScale * gamma[source] * sineY / denominatorU;
@@ -161,7 +163,7 @@ __global__ void velocityKernel(const double *x, const double *y, const double *g
                 const double dy = y[target] - y[source];
                 const double denominator = dx * dx + dy * dy;
                 if (denominator == 0.0) {
-                    atomicExch(failure, 1);
+                    atomicOr(failure, 1);
                 } else {
                     const double coefficient = inverseTwoPi * gamma[source] / denominator;
                     velocityX -= coefficient * dy;
@@ -180,7 +182,7 @@ __global__ void velocityKernel(const double *x, const double *y, const double *g
         }
     }
     if (!isfinite(velocityX) || !isfinite(velocityY))
-        atomicExch(failure, 1);
+        atomicOr(failure, 1);
     else {
         u[target] = velocityX;
         v[target] = velocityY;
@@ -193,9 +195,10 @@ __global__ void validateStateKernel(const double *x, const double *y, std::size_
     if (index >= count)
         return;
     const double px = x[index], py = y[index];
-    if (!isfinite(px) || !isfinite(py) ||
-        (boundary == BoundaryKind::disk && px * px + py * py >= diskRadiusSquared))
-        atomicExch(failure, 1);
+    if (!isfinite(px) || !isfinite(py))
+        atomicOr(failure, 1);
+    else if (boundary == BoundaryKind::disk && px * px + py * py >= diskRadiusSquared)
+        atomicOr(failure, 2);
 }
 
 __global__ void makeStageKernel(double *x, double *y, const double *initialX,
@@ -410,7 +413,15 @@ class CudaKernel final : public VelocityKernel, public DeviceStepper {
                            deviceStageY_[0].get(), 0, stateCount_);
         unsigned rejected = 0;
         for (;;) {
-            makeDopriStages(dt);
+            try {
+                makeDopriStages(dt);
+            } catch (const TrialDomainError &) {
+                if (dt <= minimumTimeStep || ++rejected > 32)
+                    throw std::runtime_error(
+                        "adaptive CUDA integrator could not keep trial stages inside the domain");
+                dt = std::max(minimumTimeStep, dt * 0.2);
+                continue;
+            }
             const double error = dopriError(dt, absoluteTolerance, relativeTolerance);
             const double factor =
                 error == 0.0 ? 5.0 : std::clamp(0.9 * std::pow(error, -0.2), 0.2, 5.0);
@@ -472,6 +483,8 @@ class CudaKernel final : public VelocityKernel, public DeviceStepper {
         int failure = 0;
         cudaCheck(cudaMemcpy(&failure, deviceFailure_.get(), sizeof(int), cudaMemcpyDeviceToHost),
                   "read CUDA state-validation flag");
+        if (failure == 2)
+            throw TrialDomainError("trial vortex stage lies on or outside the disk");
         if (failure)
             throw std::runtime_error(std::string(operation) +
                                      ": non-finite, coincident, or out-of-domain vortex state");

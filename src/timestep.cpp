@@ -77,9 +77,17 @@ StepResult RungeKuttaIntegrator::dopri5Step(VortexSystem &state, double dt,
     if (!fsalValid_)
         kernel.evaluate(initial_.x, initial_.y, state.circulation, stages_[0]);
     for (;;) {
-        for (std::size_t s = 1; s < 7; ++s) {
-            makeStage(s, integrator_detail::dopriCoefficients[s], dt);
-            kernel.evaluate(temporary_.x, temporary_.y, state.circulation, stages_[s]);
+        try {
+            for (std::size_t s = 1; s < 7; ++s) {
+                makeStage(s, integrator_detail::dopriCoefficients[s], dt);
+                kernel.evaluate(temporary_.x, temporary_.y, state.circulation, stages_[s]);
+            }
+        } catch (const TrialDomainError &) {
+            if (dt <= params.minimumTimeStep || ++rejected > 32)
+                throw std::runtime_error(
+                    "adaptive integrator could not keep trial stages inside the domain");
+            dt = std::max(params.minimumTimeStep, dt * 0.2);
+            continue;
         }
         double error = 0.0;
         for (std::size_t i = 0; i < state.size(); ++i) {

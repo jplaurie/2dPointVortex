@@ -190,6 +190,26 @@ allocation, state upload, warm-up, final download, checksums, and file output ar
 [`benchmarks/`](benchmarks/) for raw trial data, full system metadata, build/run instructions, and
 the plotting script.
 
+### CPU thread scaling
+
+The CPU sweep uses 1, 2, 4, 6, 8, 12, and 24 OpenMP threads and a serial reference from
+the same Release build. Up to 12 threads use distinct physical cores. The 24-thread runs
+use both SMT hardware threads per core. Points are medians of three trials.
+
+![CPU thread scaling](benchmarks/thread_scaling.svg)
+
+| Vortices | Lowest-median OpenMP thread count | Time per step (ms) |
+| ---: | ---: | ---: |
+| 256 | 12 | 0.032 |
+| 512 | 12 | 0.099 |
+| 1,024 | 12 | 0.357 |
+| 2,048 | 12 | 1.360 |
+| 4,096 | 12 | 5.312 |
+| 8,192 | 12 | 20.892 |
+| 16,384 | 12 | 82.225 |
+| 32,768 | 12 | 391.107 |
+| 65,536 | 24 | 1665.711 |
+
 ## Run a simulation
 
 All backends receive a parameter file as their optional first argument; with no argument, they

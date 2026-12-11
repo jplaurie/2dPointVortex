@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import math
 import os
@@ -33,17 +34,31 @@ def checked_output(command: list[str]) -> str:
         return "unknown"
 
 
-def physical_core_count() -> int:
-    topology = Path("/sys/devices/system/cpu")
-    cores: set[tuple[str, str]] = set()
-    for cpu in topology.glob("cpu[0-9]*"):
+@lru_cache(maxsize=1)
+def cpu_topology() -> list[list[int]]:
+    if not hasattr(os, "sched_getaffinity"):
+        return []
+    cores: dict[tuple[str, str], list[int]] = {}
+    for cpu in sorted(os.sched_getaffinity(0)):
+        topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
         try:
-            package = (cpu / "topology/physical_package_id").read_text().strip()
-            core = (cpu / "topology/core_id").read_text().strip()
-            cores.add((package, core))
+            package = (topology / "physical_package_id").read_text().strip()
+            core = (topology / "core_id").read_text().strip()
         except OSError:
-            pass
-    return len(cores) or (os.cpu_count() or 1)
+            return []
+        cores.setdefault((package, core), []).append(cpu)
+    return list(cores.values())
+
+
+def physical_core_count() -> int:
+    return len(cpu_topology()) or (os.cpu_count() or 1)
+
+
+def cpu_mask(threads: int) -> list[int]:
+    cores = cpu_topology()
+    if not cores or not shutil.which("taskset"):
+        return []
+    return ([core[0] for core in cores] + [cpu for core in cores for cpu in core[1:]])[:threads]
 
 
 def parse_result(stdout: str) -> dict[str, str]:
@@ -69,12 +84,18 @@ def command_for(backend: str, executable: Path, count: int, steps: int, warmup: 
 def run_once(backend: str, executable: Path, count: int, steps: int, warmup: int,
              mpi_ranks: int, cpu_threads: int) -> dict[str, str]:
     environment = os.environ.copy()
-    environment.update({
-        "OMP_NUM_THREADS": str(cpu_threads if backend == "cpu" else 1),
-        "OMP_PROC_BIND": "close",
-        "OMP_PLACES": "cores",
-    })
+    threads = cpu_threads if backend == "cpu" else 1
     command = command_for(backend, executable, count, steps, warmup, mpi_ranks)
+    cpus = cpu_mask(threads) if backend in ("cpu", "serial") else []
+    if cpus:
+        command = ["taskset", "--cpu-list", ",".join(map(str, cpus)), *command]
+    environment.update({
+        "OMP_NUM_THREADS": str(threads),
+        "OMP_DYNAMIC": "FALSE",
+        "OMP_PROC_BIND": "close",
+        "OMP_PLACES": "threads" if cpus or threads > physical_core_count() else "cores",
+    })
+    environment.pop("GOMP_CPU_AFFINITY", None)
     completed = subprocess.run(command, text=True, capture_output=True, env=environment)
     if completed.returncode != 0:
         raise RuntimeError(
@@ -166,15 +187,24 @@ def main() -> int:
     parser.add_argument("--warmup-seconds", type=float, default=0.0,
                         help="calibrate at least this much untimed warm-up before every trial")
     parser.add_argument("--cpu-threads", type=int, default=physical_core_count())
+    parser.add_argument("--cpu-thread-counts", nargs="+", type=int,
+                        help="run a separate CPU/OpenMP series for each thread count")
     parser.add_argument("--mpi-ranks", type=int, default=physical_core_count())
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
+    cpu_counts = args.cpu_thread_counts or [args.cpu_threads]
     positive = [*args.resolutions, args.trials, args.warmup_steps, args.minimum_timed_steps,
-                args.cpu_threads, args.mpi_ranks]
+                args.cpu_threads, args.mpi_ranks, *cpu_counts]
     if (any(value <= 0 for value in positive) or args.target_seconds <= 0 or
             args.warmup_seconds < 0):
         parser.error("resolutions, counts, and timed durations must be positive; warm-up must be nonnegative")
+    for name, values in (("backends", args.backends), ("resolutions", args.resolutions),
+                         ("CPU thread counts", cpu_counts)):
+        if len(set(values)) != len(values):
+            parser.error(f"duplicate {name} would repeat timing trials")
+    if cpu_topology() and max(cpu_counts) > sum(map(len, cpu_topology())):
+        parser.error("CPU thread count exceeds available logical CPUs")
     if args.output.exists() and not args.overwrite:
         parser.error(f"{args.output} exists; pass --overwrite to replace it")
 
@@ -197,6 +227,12 @@ def main() -> int:
     metadata = machine_metadata(repo, args.cpu_threads, args.mpi_ranks, args.resolutions,
                                 args.trials, args.target_seconds, args.warmup_steps,
                                 args.warmup_seconds, args.minimum_timed_steps)
+    metadata["cpu_thread_counts"] = cpu_counts if "cpu" in args.backends else []
+    mask_counts = set(metadata["cpu_thread_counts"])
+    if "serial" in args.backends:
+        mask_counts.add(1)
+    metadata["cpu_masks_by_thread_count"] = {threads: cpu_mask(threads) or None
+                                             for threads in sorted(mask_counts)}
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
 
     columns = ["backend", "N", "trial", "steps", "warmup_steps", "seconds",
@@ -205,24 +241,26 @@ def main() -> int:
     with output.open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
         writer.writeheader()
+        configurations = [(backend, threads) for backend in args.backends
+                          for threads in (cpu_counts if backend == "cpu" else [1])]
         for count in args.resolutions:
-            for backend in args.backends:
+            for backend, threads in configurations:
                 executable = executables[backend]
                 steps, warmup = calibrated_steps(
                     backend, executable, count, args.warmup_steps, args.mpi_ranks,
-                    args.cpu_threads, args.target_seconds, args.warmup_seconds,
+                    threads, args.target_seconds, args.warmup_seconds,
                     args.minimum_timed_steps
                 )
-                print(f"{BACKENDS[backend][0]:>10} N={count:<6} timed_steps={steps} "
+                print(f"{BACKENDS[backend][0]:>10} N={count:<6} threads={threads} timed_steps={steps} "
                       f"warmup_steps={warmup}", flush=True)
                 for trial in range(1, args.trials + 1):
                     result = run_once(backend, executable, count, steps, warmup,
-                                      args.mpi_ranks, args.cpu_threads)
+                                      args.mpi_ranks, threads)
                     writer.writerow({
                         **{name: result[name] for name in columns[:2]},
                         "trial": trial,
                         **{name: result[name] for name in columns[3:9]},
-                        "cpu_threads": args.cpu_threads,
+                        "cpu_threads": threads,
                         "mpi_ranks": args.mpi_ranks,
                     })
                     stream.flush()

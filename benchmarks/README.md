@@ -71,3 +71,24 @@ python3 benchmarks/run_benchmarks.py --backends serial cuda_mixed \
 
 Serial CPU and mixed-CUDA sustained results are stored in the matching
 `results_serial_mixed_sustained_8192.csv` and `results_serial_mixed_sustained_65536.csv` files.
+
+## CPU thread sweep
+
+The checked-in [thread results](thread_results.csv) and [system metadata](thread_system.json)
+cover 1, 2, 4, 6, 8, 12, and 24 OpenMP threads and a serial reference from the same Release
+build. On Linux the runner assigns one logical CPU per physical core before using SMT
+siblings. The plot uses medians of three trials and shows the observed timing range.
+
+After building the serial and OpenMP benchmark targets, run the two sets of vortex counts
+and plot them together. The larger cases allow a single timed and warm-up
+step because one step at 65,536 vortices can already exceed the timing target.
+
+```bash
+python3 benchmarks/run_benchmarks.py --backends serial cpu --cpu-thread-counts 1 2 4 6 8 12 24 \
+  --trials 3 --output /tmp/pv-thread-small.csv --metadata /tmp/pv-thread-small.json
+python3 benchmarks/run_benchmarks.py --backends serial cpu --cpu-thread-counts 1 2 4 6 8 12 24 \
+  --resolutions 16384 32768 65536 --trials 3 --warmup-steps 1 --minimum-timed-steps 1 \
+  --output /tmp/pv-thread-large.csv --metadata /tmp/pv-thread-large.json
+python3 benchmarks/plot_benchmarks.py --input /tmp/pv-thread-small.csv /tmp/pv-thread-large.csv \
+  --metadata /tmp/pv-thread-small.json --output-prefix benchmarks/thread_scaling
+```

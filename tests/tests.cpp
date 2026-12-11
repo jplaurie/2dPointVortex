@@ -116,18 +116,18 @@ void checkpointTest() {
     parameters.dipoleRemovalUpper = true;
     parameters.dipoleRemovalUpperDistance = 0.5;
     const DipoleEventState dipoleState = DipoleManager(parameters).state();
-    const OutputSchedule schedule{0.1, 0.2, 0.5, 1.4, 1.5};
-    const CheckpointProgress progress{1.25, 0.0125, 1.3, 42, 7, 9, 1.5};
+    const OutputSchedule schedule{{0.1, 1.3}, {0.2, 1.4}, {0.5, 1.5}};
+    const CheckpointProgress progress{1.25, 0.0125, 42, 7, 9, 1.5};
     writeCheckpoint(directory, state, initial, parameters, initial, dipoleState, schedule,
                     progress);
     const auto restored = loadCheckpoint(checkpointPath(directory, 7));
     if (!restored.hasOutputSchedule)
         throw std::runtime_error("checkpoint output schedule missing");
-    near(restored.outputSchedule.nextDiagnosticsTime, 1.4, 0.0, "next diagnostics time");
-    near(restored.outputSchedule.nextCheckpointTime, 1.5, 0.0, "next checkpoint time");
-    near(restored.outputSchedule.trajectoryInterval, 0.1, 0.0, "trajectory interval");
-    near(restored.outputSchedule.diagnosticsInterval, 0.2, 0.0, "diagnostics interval");
-    near(restored.outputSchedule.checkpointInterval, 0.5, 0.0, "checkpoint interval");
+    near(restored.outputSchedule.diagnostics.nextTime, 1.4, 0.0, "next diagnostics time");
+    near(restored.outputSchedule.checkpoint.nextTime, 1.5, 0.0, "next checkpoint time");
+    near(restored.outputSchedule.trajectory.interval, 0.1, 0.0, "trajectory interval");
+    near(restored.outputSchedule.diagnostics.interval, 0.2, 0.0, "diagnostics interval");
+    near(restored.outputSchedule.checkpoint.interval, 0.5, 0.0, "checkpoint interval");
     near(restored.time, 1.25, 0.0, "checkpoint time");
     near(restored.suggestedTimeStep, 0.0125, 0.0, "checkpoint timestep");
     near(restored.vortices.x[1], state.x[1], 0.0, "checkpoint position");
@@ -139,11 +139,11 @@ void checkpointTest() {
     if (restored.boundary != BoundaryKind::infinite || restored.periodicImageLayers != 0)
         throw std::runtime_error("checkpoint geometry failed");
     if (!restored.dipoleRemoval || !restored.hasDipoleSchedule ||
-        restored.dipoleRemovalInterval != 0.25 || restored.nextDipoleRemovalTime != 1.5 ||
+        restored.dipoleSchedule.interval != 0.25 || restored.dipoleSchedule.nextTime != 1.5 ||
         !restored.hasDipoleUpperConfig || !restored.dipoleRemovalUpper ||
         restored.dipoleRemovalUpperDistance != 0.5 ||
         restored.dipoleReinjection != ReinjectionMode::none ||
-        restored.dipoleState.randomEngineState != dipoleState.randomEngineState)
+        restored.dipoleState.randomEngine != dipoleState.randomEngine)
         throw std::runtime_error("checkpoint dipole state failed");
     bool refusedOverwrite = false;
     try {
@@ -217,20 +217,6 @@ void geometryTests() {
     for (int step = 0; step < 100; ++step)
         diskIntegrator.rk4Step(disk, 1e-3, circle);
     near(circle.hamiltonian(disk), diskEnergy, 2e-15, "disk Hamiltonian");
-}
-void periodicInitializationTest() {
-    VortexSystem first(100), second(100);
-    initializePeriodicVortices(first, 2.0, 4.0, 42);
-    initializePeriodicVortices(second, 2.0, 4.0, 42);
-    double totalCirculation = 0.0;
-    for (std::size_t i = 0; i < first.size(); ++i) {
-        if (first.x[i] < -1.0 || first.x[i] > 1.0 || first.y[i] < -2.0 || first.y[i] > 2.0)
-            throw std::runtime_error("periodic initial position outside box");
-        near(first.x[i], second.x[i], 0.0, "periodic initialization reproducibility");
-        near(first.y[i], second.y[i], 0.0, "periodic initialization reproducibility");
-        totalCirculation += first.circulation[i];
-    }
-    near(totalCirculation, 0.0, 0.0, "periodic initial circulation");
 }
 void dipoleRemovalTest() {
     SimParams parameters;
@@ -317,7 +303,7 @@ void periodicReinjectionTest() {
     near(dx * dx + dy * dy, 1.0, 2e-15, "paired reinjection spacing");
     const auto saved = manager.state();
     DipoleManager restored(parameters, saved);
-    if (restored.state().randomEngineState != saved.randomEngineState)
+    if (restored.state().randomEngine != saved.randomEngine)
         throw std::runtime_error("reinjection random state restoration failed");
 }
 void periodicXDipoleRemovalTest() {
@@ -443,7 +429,7 @@ void fsalTest() {
 }
 void initialConditionGeneratorTest() {
     InitialConditionOptions periodic;
-    periodic.geometry = InitialGeometry::periodic;
+    periodic.geometry = BoundaryKind::periodic;
     periodic.pattern = InitialPattern::random;
     periodic.count = 100;
     periodic.seed = 987654;
@@ -461,7 +447,7 @@ void initialConditionGeneratorTest() {
     near(circulation, 0.0, 0.0, "generated periodic neutrality");
 
     InitialConditionOptions disk;
-    disk.geometry = InitialGeometry::disk;
+    disk.geometry = BoundaryKind::disk;
     disk.pattern = InitialPattern::random;
     disk.count = 50;
     disk.seed = 1234;
@@ -474,14 +460,14 @@ void initialConditionGeneratorTest() {
             throw std::runtime_error("generated disk vortex lies outside disk");
 
     InitialConditionOptions periodicX;
-    periodicX.geometry = InitialGeometry::periodic_x;
+    periodicX.geometry = BoundaryKind::periodic_x;
     periodicX.pattern = InitialPattern::single;
     const VortexSystem periodicXState = generateInitialCondition(periodicX);
     if (periodicXState.size() != 1 || periodicXState.circulation[0] != 1.0)
         throw std::runtime_error("singly periodic non-neutral initial condition failed");
 
     InitialConditionOptions dipole;
-    dipole.geometry = InitialGeometry::periodic;
+    dipole.geometry = BoundaryKind::periodic;
     dipole.pattern = InitialPattern::dipole;
     const VortexSystem dipoleState = generateInitialCondition(dipole);
     if (dipoleState.size() != 2 || dipoleState.circulation[0] != 1.0 ||
@@ -494,17 +480,16 @@ void initialConditionGeneratorTest() {
          std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count()) +
          ".dat");
     writeInitialCondition(filename.string(), first, periodic);
-    const InitialConditionMetadata metadata = readInitialConditionMetadata(filename.string());
+    const auto [loaded, metadata] = loadInitialCondition(filename.string());
     if (!metadata.geometry || *metadata.geometry != "periodic" || !metadata.boxLength ||
         *metadata.boxLength != periodic.boxLength)
         throw std::runtime_error("generated initial-condition metadata failed");
-    const VortexSystem loaded = loadVortices(filename.string());
     std::filesystem::remove(filename);
     if (loaded.x != first.x || loaded.y != first.y || loaded.circulation != first.circulation)
         throw std::runtime_error("generated initial-condition round trip failed");
 
     InitialConditionOptions invalidPair;
-    invalidPair.geometry = InitialGeometry::periodic;
+    invalidPair.geometry = BoundaryKind::periodic;
     invalidPair.pattern = InitialPattern::corotatingPair;
     bool rejected = false;
     try {
@@ -525,7 +510,6 @@ int main() {
         parameterEnumTest();
         checkpointTest();
         geometryTests();
-        periodicInitializationTest();
         dipoleRemovalTest();
         upperDipoleRemovalTest();
         periodicReinjectionTest();

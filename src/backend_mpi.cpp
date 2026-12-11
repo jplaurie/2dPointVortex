@@ -50,6 +50,11 @@ class MpiKernel final : public VelocityKernel {
                       MPI_SUM, MPI_COMM_WORLD);
     }
 
+    void validatePositions(const std::vector<double> &x,
+                           const std::vector<double> &y) const override {
+        local_->validatePositions(x, y);
+    }
+
     double hamiltonian(const VortexSystem &state) const override {
         // Every rank needs the reference energy, but only root needs to compute it.
         double value = 0.0;

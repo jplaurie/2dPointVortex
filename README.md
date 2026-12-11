@@ -5,7 +5,7 @@ supports the infinite plane, a plane periodic in one direction, a square periodi
 circular disk; CPU/OpenMP, MPI, and NVIDIA CUDA executables use the same input format,
 integrators, output files, and checkpoints.
 
-Current release: `v0.7.0` (2026-10-04).
+Latest tagged release is `v0.7.0` (2026-10-04). This guide describes the current source tree.
 
 The solver uses direct all-pairs velocity sums: `O(N^2)` except for the doubly periodic
 `O(N^2 M)` image sum. It is a clear numerical reference and a practical tool for small-to-medium
@@ -60,9 +60,7 @@ and dipole removal/reinjection.
 │   ├── vortices.ipynb    Vortex-configuration plotting notebook
 │   ├── diagnostics.ipynb Invariants, drift, and dipole-event notebook
 │   ├── movie_vortices.py Vortex-configuration MP4/GIF renderer
-│   ├── point_vortex_plotting.py  Shared readers and plotting helpers
-│   ├── analysis/         Jupyter notebook for diagnostics and configuration figures
-│   └── movie/            Legacy streaming CSV-to-MP4 renderer
+│   └── point_vortex_plotting.py  Shared readers and plotting helpers
 ├── runs/                 Generated managed run output (ignored by Git)
 ├── CMakeLists.txt        Primary cross-platform build configuration
 ├── Makefile              Lightweight alternative build workflow
@@ -73,9 +71,10 @@ and dipole removal/reinjection.
 
 | Area | Files | Responsibility |
 |---|---|---|
-| Program driver | `main.cpp`, `print.cpp` | Loads a run, schedules output, and reports diagnostics |
+| Program driver | `main.cpp`, `simulation.cpp/.h` | Starts a run, coordinates backends, and advances simulation events |
+| Run output | `run_output.cpp/.h`, `print.cpp/.h`, `temporary_output.h` | Managed paths, CSV diagnostics, and run provenance |
 | Model and diagnostics | `vortex.h`, `compute.cpp/.h` | Vortex storage, velocity kernels, Hamiltonian, and invariants |
-| Time integration | `timestep.cpp/.h` | RK4 and adaptive DOPRI5 stepping |
+| Time integration | `timestep.cpp/.h`, `backend_cuda_common.cuh` | RK4 and adaptive DOPRI5 stepping on the host and GPU |
 | Execution backends | `backend_cpu.cpp`, `backend_mpi.cpp`, `backend_cuda.cu`, `backend_cuda_mixed.cu`, `backend_common.cpp`, `backend.h` | CPU/OpenMP, MPI, CUDA, and shared backend interface |
 | Configuration and input | `params.h`, `read.cpp/.h` | Parameter parsing, validation, and initial-condition loading |
 | Events and restart | `dipole.cpp/.h`, `checkpoint.cpp/.h` | Dipole handling and versioned checkpoint I/O |
@@ -117,8 +116,27 @@ Useful configuration options:
 | `POINT_VORTEX_MPI` | `ON` | Build `point_vortex_mpi` when MPI is found |
 | `POINT_VORTEX_MPI_TESTS` | `OFF` | Add the two-rank MPI validation matrix to CTest |
 | `POINT_VORTEX_CUDA` | `ON` | Build the FP64 and mixed-precision CUDA executables when CUDA is found |
-| `POINT_VORTEX_CUDA_ARCHITECTURES` | `120` | CUDA target architecture; override for another GPU, e.g. `89` |
+| `POINT_VORTEX_CUDA_ARCHITECTURES` | `all` | Build for the architectures supported by the installed CUDA toolkit |
 | `POINT_VORTEX_CUDA_TESTS` | `OFF` | Add the GPU-backed FP64 and mixed-precision validation matrices to CTest |
+
+The default CUDA build embeds code for every GPU architecture supported by the installed
+toolkit and PTX for forward compatibility. Compilation with this default works on a build
+host without a GPU. Runtime execution requires a CUDA-capable GPU and a compatible NVIDIA driver.
+For older GPUs, use a CUDA toolkit that supports both the GPU's compute capability and CUDA C++20.
+
+For a faster local build, use `native` with CMake 3.24 or newer and make the target GPUs visible
+during configuration and compilation. For a smaller build intended for specific machines, give
+CMake a quoted list of compute capabilities supported by the toolkit.
+
+```bash
+cmake -S . -B build/cuda-native -DCMAKE_BUILD_TYPE=Release \
+  -DPOINT_VORTEX_CUDA_ARCHITECTURES=native
+cmake -S . -B build/cuda-targeted -DCMAKE_BUILD_TYPE=Release \
+  '-DPOINT_VORTEX_CUDA_ARCHITECTURES=86;120'
+```
+
+`all-major` builds for the main architecture generations. An empty value follows
+`CMAKE_CUDA_ARCHITECTURES`. The selection applies to both CUDA precisions and their benchmarks.
 
 ### Make
 
@@ -135,7 +153,9 @@ make benchmark-backends # CPU serial/OpenMP, MPI, and CUDA backend benchmarks
 ```
 
 Make outputs are under `build/make/`; CMake outputs are under the selected build directory.
-They are alternative ways to build the same source tree.
+They are alternative ways to build the same source tree. Make defaults to `CUDA_ARCH=all`.
+Use `make cuda cuda-mixed CUDA_ARCH=native` for the GPUs visible on the build host, or pass an
+explicit target such as `CUDA_ARCH=sm_86`. Choose a fresh `BUILD_DIR` when changing Make flags.
 
 ## Performance benchmark
 
@@ -572,8 +592,7 @@ The configuration notebook can override the geometry, the singly periodic length
 rectangular periodic display box, disk radius, and explicit viewing limits. The movie exposes
 equivalent command-line options.
 Frame selection, GIF/MP4 output, diagnostics ranges, smoothing, dependencies, and more examples
-are documented in [`scripts/README.md`](scripts/README.md). The original analysis notebook and
-movie entry point remain under `scripts/analysis/` and `scripts/movie/` for compatibility.
+are documented in [`scripts/README.md`](scripts/README.md).
 
 ## Test and validate changes
 

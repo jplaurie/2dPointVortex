@@ -7,7 +7,6 @@
 #include <numeric>
 #include <optional>
 #include <queue>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -280,19 +279,11 @@ void keepUnselectedVortices(VortexSystem &vortices, const std::vector<bool> &sel
 }
 } // namespace
 
-DipoleManager::DipoleManager(const SimParams &params)
-    : params_(params), random_(params.randomSeed ^ 0xd1b54a32d192ed03ULL) {}
-
 DipoleManager::DipoleManager(const SimParams &params, const DipoleEventState &state)
-    : params_(params), random_(params.randomSeed ^ 0xd1b54a32d192ed03ULL),
-      removedPairs_(state.removedPairs), removedUpperPairs_(state.removedUpperPairs),
-      reinjectedPairs_(state.reinjectedPairs) {
-    if (!state.randomEngineState.empty()) {
-        std::istringstream input(state.randomEngineState);
-        if (!(input >> random_))
-            throw std::runtime_error("invalid random-generator state in checkpoint");
-    }
-}
+    : params_(params),
+      random_(state.randomEngine ? *state.randomEngine
+                                 : std::mt19937_64(params.randomSeed ^ 0xd1b54a32d192ed03ULL)),
+      counts_(state) {}
 
 std::size_t DipoleManager::process(VortexSystem &vortices) {
     if (!params_.dipoleRemoval || vortices.size() == 0)
@@ -306,8 +297,8 @@ std::size_t DipoleManager::process(VortexSystem &vortices) {
     const std::size_t originalPopulation = vortices.size();
     keepUnselectedVortices(vortices, plan.selected);
 
-    removedPairs_ += plan.events.size();
-    removedUpperPairs_ += static_cast<std::size_t>(
+    counts_.removedPairs += plan.events.size();
+    counts_.removedUpperPairs += static_cast<std::size_t>(
         std::count_if(plan.events.begin(), plan.events.end(),
                       [](const RemovedEvent &event) { return event.upperRemoval; }));
 
@@ -319,7 +310,7 @@ std::size_t DipoleManager::process(VortexSystem &vortices) {
                 injectPair(vortices, event.firstCirculation, event.secondCirculation,
                            originalPopulation);
         }
-        reinjectedPairs_ += plan.events.size();
+        counts_.reinjectedPairs += plan.events.size();
     }
     return plan.events.size();
 }
@@ -375,10 +366,4 @@ void DipoleManager::injectPair(VortexSystem &vortices, double firstCirculation,
     }
     vortices.pushBack(first.first, first.second, firstCirculation);
     vortices.pushBack(second.first, second.second, secondCirculation);
-}
-
-DipoleEventState DipoleManager::state() const {
-    std::ostringstream output;
-    output << random_;
-    return {removedPairs_, reinjectedPairs_, output.str(), removedUpperPairs_};
 }

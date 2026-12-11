@@ -3,9 +3,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
-#include <numbers>
 #include <optional>
-#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -356,18 +354,45 @@ SimParams loadParams(const std::string &filename) {
     params.validate();
     return params;
 }
-VortexSystem loadVortices(const std::string &filename) {
+namespace {
+void parseInitialMetadata(const std::string &comment, InitialConditionMetadata &metadata) {
+    std::istringstream fields(comment);
+    std::string field;
+    while (fields >> field) {
+        const auto equals = field.find('=');
+        if (equals == std::string::npos)
+            continue;
+        const std::string key = field.substr(0, equals);
+        const std::string value = field.substr(equals + 1);
+        try {
+            if (key == "geometry")
+                metadata.geometry = value;
+            else if (key == "box_length")
+                metadata.boxLength = parseDouble(value);
+            else if (key == "disk_radius")
+                metadata.diskRadius = parseDouble(value);
+        } catch (const std::exception &error) {
+            throw std::runtime_error("invalid initial-condition metadata: " +
+                                     std::string(error.what()));
+        }
+    }
+}
+} // namespace
+
+InitialConditionData loadInitialCondition(const std::string &filename) {
     std::ifstream input(filename);
     if (!input)
         throw std::runtime_error("cannot open initial-condition file: " + filename);
-    VortexSystem vortices;
+    InitialConditionData data;
     std::string line;
     std::size_t lineNumber = 0;
     while (std::getline(input, line)) {
         ++lineNumber;
         const auto comment = line.find('#');
-        if (comment != std::string::npos)
+        if (comment != std::string::npos) {
+            parseInitialMetadata(line.substr(comment + 1), data.metadata);
             line.erase(comment);
+        }
         for (char &character : line)
             if (character == ',')
                 character = ' ';
@@ -384,69 +409,11 @@ VortexSystem loadVortices(const std::string &filename) {
             !std::isfinite(circulation))
             throw std::runtime_error("invalid initial condition on line " +
                                      std::to_string(lineNumber));
-        vortices.pushBack(x, y, circulation);
+        data.vortices.pushBack(x, y, circulation);
     }
     if (input.bad())
         throw std::runtime_error("failed while reading initial-condition file: " + filename);
-    if (vortices.size() == 0)
+    if (data.vortices.size() == 0)
         throw std::runtime_error("initial-condition file is empty");
-    return vortices;
-}
-InitialConditionMetadata readInitialConditionMetadata(const std::string &filename) {
-    std::ifstream input(filename);
-    if (!input)
-        throw std::runtime_error("cannot open initial-condition file: " + filename);
-    InitialConditionMetadata metadata;
-    std::string line;
-    while (std::getline(input, line)) {
-        const auto comment = line.find('#');
-        if (comment == std::string::npos)
-            continue;
-        std::istringstream fields(line.substr(comment + 1));
-        std::string field;
-        while (fields >> field) {
-            const auto equals = field.find('=');
-            if (equals == std::string::npos)
-                continue;
-            const std::string key = field.substr(0, equals);
-            const std::string value = field.substr(equals + 1);
-            try {
-                if (key == "geometry")
-                    metadata.geometry = value;
-                else if (key == "box_length")
-                    metadata.boxLength = parseDouble(value);
-                else if (key == "disk_radius")
-                    metadata.diskRadius = parseDouble(value);
-            } catch (const std::exception &error) {
-                throw std::runtime_error("invalid initial-condition metadata: " +
-                                         std::string(error.what()));
-            }
-        }
-    }
-    return metadata;
-}
-void initializeVortices(VortexSystem &vortices, double radius) {
-    for (std::size_t i = 0; i < vortices.size(); ++i) {
-        const double angle =
-            2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(vortices.size());
-        vortices.x[i] = radius * std::cos(angle);
-        vortices.y[i] = radius * std::sin(angle);
-        vortices.circulation[i] = (i % 2 == 0) ? 1.0 : -1.0;
-    }
-}
-
-void initializePeriodicVortices(VortexSystem &vortices, double lengthX, double lengthY,
-                                std::uint64_t seed) {
-    if (vortices.size() % 2 != 0)
-        throw std::invalid_argument("the built-in periodic initial condition requires an even N");
-
-    std::mt19937_64 generator(seed);
-    std::uniform_real_distribution<double> xPosition(-0.5 * lengthX, 0.5 * lengthX);
-    std::uniform_real_distribution<double> yPosition(-0.5 * lengthY, 0.5 * lengthY);
-    for (std::size_t i = 0; i < vortices.size(); ++i) {
-        vortices.x[i] = xPosition(generator);
-        vortices.y[i] = yPosition(generator);
-        // Equal numbers of positive and negative vortices satisfy periodic neutrality.
-        vortices.circulation[i] = (i % 2 == 0) ? 1.0 : -1.0;
-    }
+    return data;
 }

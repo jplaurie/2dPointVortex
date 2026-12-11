@@ -52,16 +52,10 @@ std::string nextArgument(int &index, int argc, char **argv) {
     return argv[index];
 }
 
-InitialGeometry parseGeometry(const std::string &value) {
-    if (value == "infinite")
-        return InitialGeometry::infinite;
-    if (value == "periodic_x")
-        return InitialGeometry::periodic_x;
-    if (value == "periodic")
-        return InitialGeometry::periodic;
-    if (value == "disk")
-        return InitialGeometry::disk;
-    throw std::invalid_argument("--geometry must be infinite, periodic_x, periodic, or disk");
+BoundaryKind parseGeometry(const std::string &value) {
+    if (const auto geometry = boundaryFromString(value))
+        return *geometry;
+    throw std::invalid_argument("--geometry must be " + enumChoices<BoundaryKind>());
 }
 
 InitialPattern parsePattern(const std::string &value) {

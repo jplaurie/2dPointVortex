@@ -6,17 +6,20 @@
 #include "vortex.h"
 #include <cstddef>
 #include <filesystem>
-struct OutputSchedule {
-    double trajectoryInterval = 0.0;
-    double diagnosticsInterval = 0.0;
-    double checkpointInterval = 0.0;
-    double nextDiagnosticsTime = 0.0;
-    double nextCheckpointTime = 0.0;
+struct Cadence {
+    double interval = 0.0;
+    double nextTime = 0.0;
 };
+
+struct OutputSchedule {
+    Cadence trajectory;
+    Cadence diagnostics;
+    Cadence checkpoint;
+};
+
 struct CheckpointProgress {
     double time;
     double suggestedTimeStep;
-    double nextOutputTime;
     std::size_t acceptedSteps;
     std::size_t outputIndex;
     std::size_t eventIndex;
@@ -30,7 +33,6 @@ struct Checkpoint {
     bool hasSegmentInvariants = false;
     double time = 0.0;
     double suggestedTimeStep = 0.0;
-    double nextOutputTime = 0.0;
     bool hasOutputSchedule = false;
     OutputSchedule outputSchedule;
     std::size_t acceptedSteps = 0;
@@ -48,12 +50,12 @@ struct Checkpoint {
     bool dipoleRemovalUpper = false;
     double dipoleRemovalUpperDistance = 0.0;
     bool hasDipoleSchedule = false;
-    double dipoleRemovalInterval = 0.0;
-    double nextDipoleRemovalTime = 0.0;
+    Cadence dipoleSchedule;
     ReinjectionMode dipoleReinjection = ReinjectionMode::none;
     DipoleEventState dipoleState;
 };
 Checkpoint loadCheckpoint(const std::filesystem::path &filename);
+Checkpoint loadRestart(const SimParams &params);
 void writeCheckpoint(const std::filesystem::path &directory, const VortexSystem &vortices,
                      const Invariants &initialInvariants, const SimParams &params,
                      const Invariants &segmentInvariants, const DipoleEventState &dipoleState,

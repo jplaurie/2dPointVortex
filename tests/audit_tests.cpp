@@ -156,7 +156,7 @@ void generatorValidationTests() {
     options.circulationMagnitude = std::numeric_limits<double>::infinity();
     rejects([&] { generateInitialCondition(options); }, "infinite generator circulation");
     options.circulationMagnitude = 1;
-    options.geometry = InitialGeometry::periodic;
+    options.geometry = BoundaryKind::periodic;
     options.count = 3;
     rejects([&] { generateInitialCondition(options); }, "odd periodic population");
 }

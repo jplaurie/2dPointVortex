@@ -189,11 +189,17 @@ struct RunPaths {
     std::filesystem::path trajectory;
     std::filesystem::path diagnostics;
     std::filesystem::path checkpoints;
+    std::filesystem::path resolvedParameters;
+    std::filesystem::path segments;
 };
 
 [[nodiscard]] inline RunPaths runPaths(const SimParams &params) {
     const std::filesystem::path directory(params.runDirectory);
-    return {directory, directory / "trajectory.csv", directory / "diagnostics.csv",
-            directory / "checkpoints"};
+    return {directory,
+            directory / "trajectory.csv",
+            directory / "diagnostics.csv",
+            directory / "checkpoints",
+            directory / "resolved_parameters.txt",
+            directory / "segments"};
 }
 #endif

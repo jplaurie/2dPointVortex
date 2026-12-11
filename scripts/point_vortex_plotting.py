@@ -7,7 +7,7 @@ import math
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Iterator, Sequence
 
 import matplotlib as mpl
 import matplotlib.animation as mpl_animation
@@ -97,6 +97,24 @@ def parameter_float(parameters: dict[str, str], key: str, default: float) -> flo
     return value
 
 
+def _csv_columns(reader: csv.DictReader, required: Iterable[str], source: Path) -> list[str]:
+    fields = reader.fieldnames or []
+    missing = set(required).difference(fields)
+    if missing:
+        raise ValueError(f"{source} is missing columns: {', '.join(sorted(missing))}")
+    return fields
+
+
+def _numeric_row(row, fields: Iterable[str], source: Path, line_number: int) -> dict[str, float]:
+    try:
+        values = {name: float(row[name]) for name in fields}
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"invalid numeric value in {source} on row {line_number}") from error
+    if not all(math.isfinite(value) for value in values.values()):
+        raise ValueError(f"non-finite numeric value in {source} on row {line_number}")
+    return values
+
+
 def read_numeric_csv(
     path: str | Path, required_columns: Iterable[str], *, allow_empty: bool = False
 ) -> dict[str, np.ndarray]:
@@ -104,20 +122,10 @@ def read_numeric_csv(
     source = Path(path)
     with source.open(newline="", encoding="utf-8") as stream:
         reader = csv.DictReader(stream)
-        fields = reader.fieldnames or []
-        missing = set(required_columns).difference(fields)
-        if missing:
-            raise ValueError(f"{source} is missing columns: {', '.join(sorted(missing))}")
+        fields = _csv_columns(reader, required_columns, source)
         columns: dict[str, list[float]] = {name: [] for name in fields}
         for line_number, row in enumerate(reader, start=2):
-            try:
-                values = {name: float(row[name]) for name in fields}
-            except (TypeError, ValueError) as error:
-                raise ValueError(
-                    f"invalid numeric value in {source} on row {line_number}"
-                ) from error
-            if not all(math.isfinite(value) for value in values.values()):
-                raise ValueError(f"non-finite numeric value in {source} on row {line_number}")
+            values = _numeric_row(row, fields, source, line_number)
             for name, value in values.items():
                 columns[name].append(value)
     if not allow_empty and not next(iter(columns.values()), []):
@@ -125,34 +133,50 @@ def read_numeric_csv(
     return {name: np.asarray(values, dtype=float) for name, values in columns.items()}
 
 
-def read_trajectory(path: str | Path, *, allow_empty: bool = False) -> dict[int, VortexFrame]:
-    """Load and group ``trajectory.csv`` rows by their saved frame number."""
-    table = read_numeric_csv(
-        path,
-        {"time", "frame", "x", "y", "circulation"},
-        allow_empty=allow_empty,
-    )
-    if not table["frame"].size:
-        return {}
-    integer_frames = table["frame"].astype(np.int64)
-    if not np.array_equal(table["frame"], integer_frames):
-        raise ValueError(f"trajectory frame labels must be integers: {path}")
-    if np.any(np.diff(integer_frames) < 0) or np.any(np.diff(table["time"]) < 0.0):
-        raise ValueError(f"trajectory rows are not ordered by frame and time: {path}")
+def iter_trajectory(path: str | Path) -> Iterator[VortexFrame]:
+    """Stream saved frames, assigning consecutive labels to older time-only CSVs."""
+    source = Path(path)
+    position_fields = ("time", "x", "y", "circulation")
+    frame, time = 0, None
+    x, y, circulation = [], [], []
 
-    frames: dict[int, VortexFrame] = {}
-    for frame in np.unique(integer_frames):
-        mask = integer_frames == frame
-        times = np.unique(table["time"][mask])
-        if times.size != 1:
-            raise ValueError(f"trajectory frame {frame} contains multiple output times")
-        frames[int(frame)] = VortexFrame(
-            frame=int(frame),
-            time=float(times[0]),
-            x=table["x"][mask],
-            y=table["y"][mask],
-            circulation=table["circulation"][mask],
-        )
+    with source.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream)
+        fields = _csv_columns(reader, position_fields, source)
+        has_frame_labels = "frame" in fields
+        for line_number, row in enumerate(reader, start=2):
+            values = _numeric_row(row, fields if has_frame_labels else position_fields,
+                                  source, line_number)
+            row_time = values["time"]
+            if has_frame_labels:
+                row_frame = int(values["frame"])
+                if row_frame != values["frame"]:
+                    raise ValueError(f"trajectory frame labels must be integers: {source}")
+            else:
+                row_frame = frame + int(time is not None and row_time != time)
+            if time is not None:
+                if row_time < time or row_frame < frame:
+                    raise ValueError(f"trajectory rows are not ordered by frame and time: {source}")
+                if row_frame != frame:
+                    yield VortexFrame(frame, time, np.asarray(x), np.asarray(y),
+                                      np.asarray(circulation))
+                    x, y, circulation = [], [], []
+                elif row_time != time:
+                    raise ValueError(f"trajectory frame {frame} contains multiple output times")
+            frame, time = row_frame, row_time
+            x.append(values["x"])
+            y.append(values["y"])
+            circulation.append(values["circulation"])
+
+    if time is not None:
+        yield VortexFrame(frame, time, np.asarray(x), np.asarray(y), np.asarray(circulation))
+
+
+def read_trajectory(path: str | Path, *, allow_empty: bool = False) -> dict[int, VortexFrame]:
+    """Load configurations indexed by their saved frame number."""
+    frames = {frame.frame: frame for frame in iter_trajectory(path)}
+    if not frames and not allow_empty:
+        raise ValueError(f"CSV file has no data rows: {path}")
     return frames
 
 
@@ -309,41 +333,41 @@ def display_coordinates(frame: VortexFrame, domain: Domain) -> tuple[np.ndarray,
 
 
 def axis_limits(
-    frames: Sequence[VortexFrame], domain: Domain
+    frames: Iterable[VortexFrame], domain: Domain
 ) -> tuple[tuple[float, float], tuple[float, float]]:
-    """Return fixed limits for configuration plots and movies."""
+    """Return fixed limits without retaining the frames from a streaming reader."""
+    periodic_x_limits = (-0.5 * domain.length_x, 0.5 * domain.length_x)
     if domain.geometry == "periodic":
-        defaults = (
-            (-0.5 * domain.length_x, 0.5 * domain.length_x),
-            (-0.5 * domain.length_y, 0.5 * domain.length_y),
-        )
-    elif domain.geometry == "periodic_x":
-        y = np.concatenate([frame.y for frame in frames])
-        if not y.size:
-            raise ValueError("the selected configurations contain no vortices")
-        lower, upper = float(np.min(y)), float(np.max(y))
-        if upper - lower < 1.0e-12:
-            center = 0.5 * (lower + upper)
-            y_default = (center - 0.5 * domain.length_x, center + 0.5 * domain.length_x)
-        else:
-            padding = 0.05 * max(upper - lower, domain.length_x)
-            y_default = (lower - padding, upper + padding)
-        defaults = ((-0.5 * domain.length_x, 0.5 * domain.length_x), y_default)
+        defaults = (periodic_x_limits, (-0.5 * domain.length_y, 0.5 * domain.length_y))
     elif domain.geometry == "disk":
         defaults = ((-domain.radius, domain.radius), (-domain.radius, domain.radius))
     else:
-        x = np.concatenate([frame.x for frame in frames])
-        y = np.concatenate([frame.y for frame in frames])
-        if not x.size:
+        min_x = min_y = math.inf
+        max_x = max_y = -math.inf
+        for frame in frames:
+            if frame.y.size:
+                min_y = min(min_y, float(np.min(frame.y)))
+                max_y = max(max_y, float(np.max(frame.y)))
+                if domain.geometry == "infinite":
+                    min_x = min(min_x, float(np.min(frame.x)))
+                    max_x = max(max_x, float(np.max(frame.x)))
+        if not math.isfinite(min_y):
             raise ValueError("the selected configurations contain no vortices")
-        span = max(float(np.ptp(x)), float(np.ptp(y)))
-        if span < 1.0e-12:
-            span = max(float(np.max(np.abs(x))), float(np.max(np.abs(y))), 1.0)
-        padding = 0.05 * span
-        defaults = (
-            (float(np.min(x) - padding), float(np.max(x) + padding)),
-            (float(np.min(y) - padding), float(np.max(y) + padding)),
-        )
+        if domain.geometry == "periodic_x":
+            span = max_y - min_y
+            if span < 1.0e-12:
+                center = 0.5 * (min_y + max_y)
+                y_default = (center - 0.5 * domain.length_x, center + 0.5 * domain.length_x)
+            else:
+                padding = 0.05 * max(span, domain.length_x)
+                y_default = (min_y - padding, max_y + padding)
+            defaults = (periodic_x_limits, y_default)
+        else:
+            span = max(max_x - min_x, max_y - min_y)
+            if span < 1.0e-12:
+                span = max(abs(min_x), abs(max_x), abs(min_y), abs(max_y), 1.0)
+            padding = 0.05 * span
+            defaults = ((min_x - padding, max_x + padding), (min_y - padding, max_y + padding))
     return domain.x_limits or defaults[0], domain.y_limits or defaults[1]
 
 

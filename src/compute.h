@@ -44,6 +44,8 @@ class VelocityKernel {
     virtual void evaluateRange(const std::vector<double> &x, const std::vector<double> &y,
                                const std::vector<double> &circulation, VelocityField &velocity,
                                std::size_t begin, std::size_t end) const = 0;
+    virtual void validatePositions(const std::vector<double> &, const std::vector<double> &) const {
+    }
     virtual double hamiltonian(const VortexSystem &) const = 0;
 };
 class InfinitePlaneKernel final : public VelocityKernel {
@@ -94,6 +96,8 @@ class DiskKernel final : public VelocityKernel {
     void evaluateRange(const std::vector<double> &, const std::vector<double> &,
                        const std::vector<double> &, VelocityField &, std::size_t,
                        std::size_t) const override;
+    void validatePositions(const std::vector<double> &x,
+                           const std::vector<double> &y) const override;
     double hamiltonian(const VortexSystem &) const override;
 
   private:

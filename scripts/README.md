@@ -6,7 +6,7 @@ as the tools in `2dGrossPitaevskii/scripts/` and `2dNavierStokes/scripts/`.
 
 ## Requirements
 
-All tools require Python 3, NumPy, and Matplotlib; the notebooks additionally
+All tools require Python 3.10 or newer, NumPy, and Matplotlib. The notebooks additionally
 require Jupyter. PDF figures use external LaTeX by default; set `USE_TEX=False`
 in a notebook (or pass `--no-tex` to the movie) when LaTeX is unavailable. MP4 output also
 requires `ffmpeg`, while GIF output uses Matplotlib's Pillow writer.
@@ -107,8 +107,12 @@ python3 scripts/movie_vortices.py --run-dir runs/periodic_n400 \
   --output runs/periodic_n400/figures/vortices.mp4
 ```
 
-All movie frames use fixed axes and one circulation-to-marker-size scale, so
-the display does not jump or visually rescale during the animation.
+All movie frames use fixed axes and one circulation-to-marker-size scale. The movie reads
+trajectory frames incrementally in saved order. An explicit out-of-order frame list loads
+only the selected configurations into memory. For a standalone trajectory, use `--input`
+and supply the geometry and dimensions with the command-line options or `--parameters`.
+Older trajectory CSVs that have a time column and no frame labels are numbered from zero
+in saved time order.
 
 ## File summary
 
@@ -118,7 +122,3 @@ the display does not jump or visually rescale during the animation.
 | `diagnostics.ipynb` | Invariants, drift, and dipole-event figure |
 | `movie_vortices.py` | Vortex-configuration MP4 or GIF |
 | `point_vortex_plotting.py` | Shared readers, geometry, style, and writers |
-
-The older notebook under `scripts/analysis/` and movie tool under
-`scripts/movie/` remain available for compatibility. New workflows should use
-the notebooks and movie tool above.

@@ -69,9 +69,6 @@ void VelocityKernel::evaluate(const std::vector<double> &x, const std::vector<do
         if (!std::isfinite(velocity.x[i]) || !std::isfinite(velocity.y[i]))
             throw std::runtime_error("non-finite velocity; check scales and close encounters");
 }
-double InfinitePlaneKernel::hamiltonian(const VortexSystem &vortices) const {
-    return computeInvariants(vortices, std::sqrt(coreRadiusSquared_)).hamiltonian;
-}
 void InfinitePlaneKernel::evaluateRange(const std::vector<double> &x, const std::vector<double> &y,
                                         const std::vector<double> &circulation,
                                         VelocityField &velocity, std::size_t begin,
@@ -118,14 +115,9 @@ void InfinitePlaneKernel::evaluateRange(const std::vector<double> &x, const std:
     if (singularPair != 0)
         throw std::runtime_error("coincident vortices in singular point-vortex kernel");
 }
-Invariants computeInvariants(const VortexSystem &vortices, double coreRadius) {
-    if (!(coreRadius >= 0.0) || !std::isfinite(coreRadius) ||
-        !std::isfinite(coreRadius * coreRadius) ||
-        (coreRadius > 0.0 && coreRadius * coreRadius == 0.0))
-        throw std::invalid_argument(
-            "core radius is negative or outside the supported numeric range");
-    Invariants invariants = computeMoments(vortices);
-    const double epsilonSquared = coreRadius * coreRadius;
+double InfinitePlaneKernel::hamiltonian(const VortexSystem &vortices) const {
+    vortices.validate();
+    const double epsilonSquared = coreRadiusSquared_;
     double energy = 0.0;
     int singularPair = 0;
 #ifdef _OPENMP
@@ -147,10 +139,12 @@ Invariants computeInvariants(const VortexSystem &vortices, double coreRadius) {
     }
     if (singularPair)
         throw std::runtime_error("coincident vortices");
-    invariants.hamiltonian = energy;
-    if (!std::isfinite(invariants.hamiltonian))
+    if (!std::isfinite(energy))
         throw std::runtime_error("non-finite Hamiltonian; check input scales");
-    return invariants;
+    return energy;
+}
+Invariants computeInvariants(const VortexSystem &vortices, double coreRadius) {
+    return computeInvariants(vortices, InfinitePlaneKernel(coreRadius));
 }
 Invariants computeInvariants(const VortexSystem &vortices, const VelocityKernel &kernel) {
     Invariants invariants = computeMoments(vortices);
@@ -364,6 +358,10 @@ void PeriodicBoxKernel::evaluateRange(const std::vector<double> &x, const std::v
 DiskKernel::DiskKernel(double radius) : radius_(radius), radiusSquared_(radius * radius) {
     if (!(radius > 0.0) || !std::isfinite(radiusSquared_) || radiusSquared_ == 0.0)
         throw std::invalid_argument("invalid disk parameters");
+}
+void DiskKernel::validatePositions(const std::vector<double> &x,
+                                   const std::vector<double> &y) const {
+    validateDiskPositions(x, y, radiusSquared_);
 }
 double DiskKernel::hamiltonian(const VortexSystem &vortices) const {
     vortices.validate();

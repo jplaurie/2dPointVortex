@@ -109,6 +109,18 @@ def main(command):
             check_times(csv_times(legacy / 'diagnostics.csv'), [.04, .08, .12, .13])
             check_times(checkpoint_times(legacy / 'checkpoints'), [.08, .12, .13])
 
+        # Version 2 predates persistent RNG state and independent output clocks.
+        old = root / 'rk4_v2.dat'
+        old_lines = (root / 'rk4_v4.dat').read_text().splitlines()
+        old.write_text('\n'.join(
+            line.replace('POINT_VORTEX_CHECKPOINT 4', 'POINT_VORTEX_CHECKPOINT 2')
+            for line in old_lines
+            if not line.startswith(('dipole_config ', 'dipole_counts ', 'random_engine_state ',
+                                    'segment_invariants '))
+        ) + '\n')
+        legacy, _ = run('rk4_v2_restart', f'restartFile {old}\n')
+        check_times(csv_times(legacy / 'diagnostics.csv'), [.04, .08, .12, .13])
+
         for key in ('diagnosticsTime', 'checkpointTime'):
             for value in ('0', '-1', 'nan', 'inf'):
                 _, result = run(key + value, f'{key} {value}\n', success=False)
@@ -133,6 +145,14 @@ def main(command):
         _, result = run('protected', 'overwriteRun true\n')
         assert result.returncode == 0
         assert sentinel.read_text().startswith('time,frame,')
+
+        unrelated = root / 'temporary_name'
+        unrelated.mkdir()
+        old_temporary = unrelated / 'resolved_parameters.txt.tmp'
+        old_temporary.write_text('pre-existing file\n')
+        run(unrelated.name, 'endTime 0\n')
+        assert old_temporary.read_text() == 'pre-existing file\n'
+        assert (unrelated / 'resolved_parameters.txt').is_file()
 
         # Inputs inside any recursively replaced tree must survive a rejected overwrite.
         original, _ = run('protected_restart_source')
@@ -163,6 +183,21 @@ def main(command):
             assert 'contains input file' in result.stderr
             assert initial.read_text() == '0 0 1\n'
             assert not (directory / 'trajectory.csv').exists()
+
+        # Cleanup must preserve intermediate symlinks needed to reopen the parameters.
+        directory = root / 'linked_input'
+        segments = directory / 'segments'
+        segments.mkdir(parents=True)
+        control = root / 'external.params'
+        control.write_text(f'endTime 0\nrunDirectory {directory}\noverwriteRun true\n')
+        (segments / 'external').symlink_to(root, target_is_directory=True)
+        alias = root / 'linked.params'
+        alias.symlink_to(segments / 'external' / control.name)
+        sentinel = directory / 'trajectory.csv'
+        sentinel.write_text('previous results\n')
+        result = subprocess.run([*command, str(alias)], text=True, capture_output=True, timeout=30)
+        assert result.returncode != 0 and 'contains input file' in result.stderr
+        assert alias.samefile(control) and sentinel.read_text() == 'previous results\n'
 
         for filename in ('resolved_parameters.txt', 'resolved_parameters.txt.tmp'):
             directory = root / ('parameter_conflict_' + filename)
@@ -281,6 +316,32 @@ def main(command):
             corrupt.write_text('\n'.join(f'{key} {value}' if line.startswith(key + ' ') else line
                                          for line in lines) + '\n')
             run('corrupt_' + key, f'restartFile {corrupt}\n', 'dopri5', success=False)
+
+        saved_lines = source.read_text().splitlines()
+        rng_line = next(line for line in saved_lines if line.startswith('random_engine_state '))
+        rng_words = rng_line.split()
+        for name, line in [('rng_suffix', rng_line + ' trailing'),
+                           ('rng_index', ' '.join(rng_words[:313] + ['313'])),
+                           ('rng_short', ' '.join(rng_words[:-2]))]:
+            corrupt = root / (name + '.dat')
+            corrupt.write_text('\n'.join(line if row == rng_line else row for row in saved_lines)
+                               + '\n')
+            directory, result = run(name, f'restartFile {corrupt}\n', 'dopri5', success=False)
+            assert 'invalid random-generator state' in result.stderr
+            assert not directory.exists()
+
+        # Every trial stage is inside the disk, but the RK4 combination is outside.
+        disk_initial = root / 'rk4_disk_wall.dat'
+        disk_initial.write_text('0.4 0 1\n')
+        wall_run, result = run(
+            'rk4_disk_wall',
+            f'initialCondition file\ninitialConditionFile {disk_initial}\n'
+            'boundaryCondition disk\ntimeStep 10.9\ncheckpointTime 10.9\n'
+            'outputTime 20\ndiagnosticsTime 20\nendTime 20\n',
+            success=False,
+        )
+        assert 'outside the disk' in result.stderr
+        check_times(checkpoint_times(wall_run / 'checkpoints'), [0])
 
         initial = root / 'removed.dat'
         initial.write_text('0 0 1\n0.001 0 -1\n')

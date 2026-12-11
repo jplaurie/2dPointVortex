@@ -2,7 +2,6 @@
 #define POINT_VORTEX_READ_H
 #include "params.h"
 #include "vortex.h"
-#include <cstdint>
 #include <optional>
 #include <string>
 struct InitialConditionMetadata {
@@ -10,10 +9,11 @@ struct InitialConditionMetadata {
     std::optional<double> boxLength;
     std::optional<double> diskRadius;
 };
+struct InitialConditionData {
+    VortexSystem vortices;
+    InitialConditionMetadata metadata;
+};
+
 SimParams loadParams(const std::string &filename);
-VortexSystem loadVortices(const std::string &filename);
-InitialConditionMetadata readInitialConditionMetadata(const std::string &filename);
-void initializeVortices(VortexSystem &vortices, double radius = 1.0);
-void initializePeriodicVortices(VortexSystem &vortices, double lengthX, double lengthY,
-                                std::uint64_t seed);
+InitialConditionData loadInitialCondition(const std::string &filename);
 #endif

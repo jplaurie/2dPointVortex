@@ -1,4 +1,5 @@
 #include "checkpoint.h"
+#include "temporary_output.h"
 #include <charconv>
 #include <cmath>
 #include <fstream>
@@ -14,33 +15,89 @@ namespace {
 constexpr const char *checkpointMagic = "POINT_VORTEX_CHECKPOINT";
 constexpr unsigned checkpointVersion = 8;
 
+bool checkpointMatches(const Checkpoint &checkpoint, const SimParams &params) {
+    const GeometrySignature geometry = geometrySignature(params);
+    if (checkpoint.coreRadius != params.coreRadius || checkpoint.integrator != params.integrator ||
+        checkpoint.boundary != params.boundary || checkpoint.geometryLengthX != geometry.lengthX ||
+        checkpoint.geometryLengthY != geometry.lengthY ||
+        checkpoint.periodicImageLayers != geometry.imageLayers ||
+        checkpoint.dipoleRemoval != params.dipoleRemoval) {
+        return false;
+    }
+
+    if (!params.dipoleRemoval)
+        return true;
+
+    const bool upperRemovalMatches =
+        (!checkpoint.hasDipoleUpperConfig && !params.dipoleRemovalUpper) ||
+        (checkpoint.hasDipoleUpperConfig &&
+         checkpoint.dipoleRemovalUpper == params.dipoleRemovalUpper &&
+         (!params.dipoleRemovalUpper ||
+          checkpoint.dipoleRemovalUpperDistance == params.dipoleRemovalUpperDistance));
+    const bool scheduleMatches = !checkpoint.hasDipoleSchedule ||
+                                 checkpoint.dipoleSchedule.interval == params.dipoleRemovalInterval;
+
+    return checkpoint.dipoleRemovalDistance == params.dipoleRemovalDistance &&
+           upperRemovalMatches && scheduleMatches &&
+           checkpoint.dipoleReinjection == params.dipoleReinjection;
+}
+
+std::mt19937_64 readRandomEngine(std::istream &input) {
+    std::string line;
+    std::getline(input, line);
+    std::istringstream fields(line);
+    constexpr auto stateSize = std::mt19937_64::state_size;
+    bool allZero = true;
+    const auto readWord = [](const std::string &token) {
+        std::uint64_t value = 0;
+        const auto result = std::from_chars(token.data(), token.data() + token.size(), value);
+        if (result.ec != std::errc{} || result.ptr != token.data() + token.size())
+            throw std::runtime_error("invalid random-generator state in checkpoint");
+        return value;
+    };
+    std::string token;
+    for (std::size_t index = 0; index < stateSize; ++index) {
+        if (!(fields >> token))
+            throw std::runtime_error("invalid random-generator state in checkpoint");
+        if (readWord(token) != 0)
+            allZero = false;
+    }
+    // Some standard libraries serialize an explicit engine index after the words.
+    if (fields >> token && readWord(token) > stateSize)
+        throw std::runtime_error("invalid random-generator state in checkpoint");
+
+    std::mt19937_64 engine;
+    std::istringstream serialized(line);
+    if (allZero || !(serialized >> engine) || serialized >> token)
+        throw std::runtime_error("invalid random-generator state in checkpoint");
+    return engine;
+}
+
 void validateCheckpointContents(const Checkpoint &checkpoint, unsigned fileVersion) {
     if (!std::isfinite(checkpoint.time) || checkpoint.time < 0.0 ||
-        !std::isfinite(checkpoint.suggestedTimeStep) ||
-        !(checkpoint.suggestedTimeStep > 0.0) ||
-        !std::isfinite(checkpoint.nextOutputTime) ||
-        !(checkpoint.nextOutputTime > checkpoint.time) ||
+        !std::isfinite(checkpoint.suggestedTimeStep) || !(checkpoint.suggestedTimeStep > 0.0) ||
+        !std::isfinite(checkpoint.outputSchedule.trajectory.nextTime) ||
+        !(checkpoint.outputSchedule.trajectory.nextTime > checkpoint.time) ||
         !std::isfinite(checkpoint.coreRadius) || checkpoint.coreRadius < 0.0) {
         throw std::runtime_error("checkpoint is truncated or invalid");
     }
 
     if (checkpoint.hasOutputSchedule) {
         const OutputSchedule &schedule = checkpoint.outputSchedule;
-        for (double interval : {schedule.trajectoryInterval, schedule.diagnosticsInterval,
-                                schedule.checkpointInterval}) {
+        for (double interval : {schedule.trajectory.interval, schedule.diagnostics.interval,
+                                schedule.checkpoint.interval}) {
             if (!std::isfinite(interval) || !(interval > 0.0))
                 throw std::runtime_error("checkpoint has invalid output intervals");
         }
-        for (double nextTime : {schedule.nextDiagnosticsTime, schedule.nextCheckpointTime}) {
+        for (double nextTime : {schedule.diagnostics.nextTime, schedule.checkpoint.nextTime}) {
             if (!std::isfinite(nextTime) || !(nextTime > checkpoint.time))
                 throw std::runtime_error("checkpoint has invalid output schedule");
         }
     }
 
-    if (fileVersion >= 3 &&
-        ((!std::isfinite(checkpoint.dipoleRemovalDistance) ||
-          checkpoint.dipoleRemovalDistance <= 0.0) ||
-         checkpoint.dipoleState.randomEngineState.empty())) {
+    if (fileVersion >= 3 && ((!std::isfinite(checkpoint.dipoleRemovalDistance) ||
+                              checkpoint.dipoleRemovalDistance <= 0.0) ||
+                             !checkpoint.dipoleState.randomEngine)) {
         throw std::runtime_error("checkpoint has invalid dipole-removal state");
     }
     if (fileVersion >= 8 &&
@@ -52,11 +109,11 @@ void validateCheckpointContents(const Checkpoint &checkpoint, unsigned fileVersi
         throw std::runtime_error("checkpoint has invalid upper dipole-removal state");
     }
     if (checkpoint.hasDipoleSchedule &&
-        (!std::isfinite(checkpoint.dipoleRemovalInterval) ||
-         checkpoint.dipoleRemovalInterval < 0.0 ||
-         (checkpoint.dipoleRemoval && checkpoint.dipoleRemovalInterval > 0.0 &&
-          (!std::isfinite(checkpoint.nextDipoleRemovalTime) ||
-           !(checkpoint.nextDipoleRemovalTime > checkpoint.time))))) {
+        (!std::isfinite(checkpoint.dipoleSchedule.interval) ||
+         checkpoint.dipoleSchedule.interval < 0.0 ||
+         (checkpoint.dipoleRemoval && checkpoint.dipoleSchedule.interval > 0.0 &&
+          (!std::isfinite(checkpoint.dipoleSchedule.nextTime) ||
+           !(checkpoint.dipoleSchedule.nextTime > checkpoint.time))))) {
         throw std::runtime_error("checkpoint has invalid dipole-removal schedule");
     }
 
@@ -96,12 +153,14 @@ void writeCheckpoint(const std::filesystem::path &directory, const VortexSystem 
                      const OutputSchedule &outputSchedule, const CheckpointProgress &progress,
                      bool overwrite) {
     vortices.validate();
+    if (!dipoleState.randomEngine)
+        throw std::invalid_argument("checkpoint requires a random-generator state");
     std::filesystem::create_directories(directory);
     const auto destination = checkpointPath(directory, progress.outputIndex);
     if (!overwrite && std::filesystem::exists(destination))
         throw std::runtime_error("refusing to overwrite checkpoint: " + destination.string());
-    auto temporary = destination;
-    temporary += ".tmp";
+    const TemporaryOutput staging(destination);
+    const auto temporary = staging.path();
     {
         // The destination appears only after the complete temporary file is closed.
         std::ofstream output(temporary, std::ios::trunc);
@@ -111,11 +170,11 @@ void writeCheckpoint(const std::filesystem::path &directory, const VortexSystem 
         output << checkpointMagic << ' ' << checkpointVersion << '\n';
         output << "time " << progress.time << '\n';
         output << "suggested_time_step " << progress.suggestedTimeStep << '\n';
-        output << "next_output_time " << progress.nextOutputTime << '\n';
-        output << "output_schedule " << outputSchedule.trajectoryInterval << ' '
-               << outputSchedule.diagnosticsInterval << ' ' << outputSchedule.checkpointInterval
-               << ' ' << outputSchedule.nextDiagnosticsTime << ' '
-               << outputSchedule.nextCheckpointTime << '\n';
+        output << "next_output_time " << outputSchedule.trajectory.nextTime << '\n';
+        output << "output_schedule " << outputSchedule.trajectory.interval << ' '
+               << outputSchedule.diagnostics.interval << ' ' << outputSchedule.checkpoint.interval
+               << ' ' << outputSchedule.diagnostics.nextTime << ' '
+               << outputSchedule.checkpoint.nextTime << '\n';
         output << "dipole_schedule " << params.dipoleRemovalInterval << ' '
                << progress.nextDipoleRemovalTime << '\n';
         output << "accepted_steps " << progress.acceptedSteps << '\n';
@@ -132,7 +191,7 @@ void writeCheckpoint(const std::filesystem::path &directory, const VortexSystem 
                << toString(params.dipoleReinjection) << '\n';
         output << "dipole_counts " << dipoleState.removedPairs << ' '
                << dipoleState.removedUpperPairs << ' ' << dipoleState.reinjectedPairs << '\n';
-        output << "random_engine_state " << dipoleState.randomEngineState << '\n';
+        output << "random_engine_state " << *dipoleState.randomEngine << '\n';
         output << "initial_invariants " << initialInvariants.circulation << ' '
                << initialInvariants.linearImpulseX << ' ' << initialInvariants.linearImpulseY << ' '
                << initialInvariants.angularImpulse << ' ' << initialInvariants.hamiltonian << '\n';
@@ -144,7 +203,7 @@ void writeCheckpoint(const std::filesystem::path &directory, const VortexSystem 
         for (std::size_t i = 0; i < vortices.size(); ++i)
             output << vortices.x[i] << ' ' << vortices.y[i] << ' ' << vortices.circulation[i]
                    << '\n';
-        output.flush();
+        output.close();
         if (!output)
             throw std::runtime_error("failed while writing checkpoint: " + temporary.string());
     }
@@ -198,18 +257,18 @@ Checkpoint loadCheckpoint(const std::filesystem::path &filename) {
     require("suggested_time_step");
     input >> checkpoint.suggestedTimeStep;
     require("next_output_time");
-    input >> checkpoint.nextOutputTime;
+    input >> checkpoint.outputSchedule.trajectory.nextTime;
     if (fileVersion >= 5) {
         require("output_schedule");
         OutputSchedule &schedule = checkpoint.outputSchedule;
-        input >> schedule.trajectoryInterval >> schedule.diagnosticsInterval >>
-            schedule.checkpointInterval >> schedule.nextDiagnosticsTime >>
-            schedule.nextCheckpointTime;
+        input >> schedule.trajectory.interval >> schedule.diagnostics.interval >>
+            schedule.checkpoint.interval >> schedule.diagnostics.nextTime >>
+            schedule.checkpoint.nextTime;
         checkpoint.hasOutputSchedule = true;
     }
     if (fileVersion >= 7) {
         require("dipole_schedule");
-        input >> checkpoint.dipoleRemovalInterval >> checkpoint.nextDipoleRemovalTime;
+        input >> checkpoint.dipoleSchedule.interval >> checkpoint.dipoleSchedule.nextTime;
         checkpoint.hasDipoleSchedule = true;
     }
     require("accepted_steps");
@@ -260,7 +319,7 @@ Checkpoint loadCheckpoint(const std::filesystem::path &filename) {
             checkpoint.dipoleState.removedUpperPairs = readSize();
         checkpoint.dipoleState.reinjectedPairs = readSize();
         require("random_engine_state");
-        std::getline(input >> std::ws, checkpoint.dipoleState.randomEngineState);
+        checkpoint.dipoleState.randomEngine = readRandomEngine(input);
     }
     require("initial_invariants");
     input >> checkpoint.initialInvariants.circulation >>
@@ -292,5 +351,17 @@ Checkpoint loadCheckpoint(const std::filesystem::path &filename) {
         throw std::runtime_error("failed while reading checkpoint");
     input.clear();
     validateCheckpointContents(checkpoint, fileVersion);
+    return checkpoint;
+}
+
+Checkpoint loadRestart(const SimParams &params) {
+    if (params.restartFile.empty()) {
+        Checkpoint checkpoint;
+        return checkpoint;
+    }
+    Checkpoint checkpoint = loadCheckpoint(params.restartFile);
+    if (!checkpointMatches(checkpoint, params))
+        throw std::runtime_error(
+            "checkpoint geometry or integrator settings do not match parameters");
     return checkpoint;
 }

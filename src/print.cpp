@@ -1,4 +1,5 @@
 #include "print.h"
+#include "temporary_output.h"
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -38,9 +39,20 @@ void TrajectoryWriter::write(double time, std::size_t frame, const VortexSystem 
     if (!output_)
         throw std::runtime_error("failed while writing trajectory output");
 }
-DiagnosticsWriter::DiagnosticsWriter(const std::string &filename, const Invariants &initial,
-                                     bool overwrite)
-    : output_(openOutput(filename, overwrite, "diagnostics file")), initial_(initial) {
+DiagnosticsSample makeDiagnosticsSample(const Invariants &current, const Invariants &initial,
+                                        const Invariants &segmentReference, DipoleCounts dipoles) {
+    const auto difference = [&](const Invariants &reference) {
+        return Invariants{current.circulation - reference.circulation,
+                          current.linearImpulseX - reference.linearImpulseX,
+                          current.linearImpulseY - reference.linearImpulseY,
+                          current.angularImpulse - reference.angularImpulse,
+                          current.hamiltonian - reference.hamiltonian};
+    };
+    return {current, difference(initial), difference(segmentReference), dipoles};
+}
+
+DiagnosticsWriter::DiagnosticsWriter(const std::string &filename, bool overwrite)
+    : output_(openOutput(filename, overwrite, "diagnostics file")) {
     output_
         << "time,frame,circulation,linear_impulse_x,linear_impulse_y,angular_impulse,hamiltonian,"
            "delta_circulation,delta_linear_impulse_x,delta_linear_impulse_y,"
@@ -50,22 +62,15 @@ DiagnosticsWriter::DiagnosticsWriter(const std::string &filename, const Invarian
            "removed_upper_pairs,reinjected_pairs\n";
     output_.flush();
 }
-void DiagnosticsWriter::write(double time, std::size_t frame, const Invariants &current,
-                              const Invariants &segmentReference, std::size_t removedPairs,
-                              std::size_t removedUpperPairs, std::size_t reinjectedPairs) {
-    output_ << time << ',' << frame << ',' << current.circulation << ',' << current.linearImpulseX
-            << ',' << current.linearImpulseY << ',' << current.angularImpulse << ','
-            << current.hamiltonian << ',' << current.circulation - initial_.circulation << ','
-            << current.linearImpulseX - initial_.linearImpulseX << ','
-            << current.linearImpulseY - initial_.linearImpulseY << ','
-            << current.angularImpulse - initial_.angularImpulse << ','
-            << current.hamiltonian - initial_.hamiltonian << ','
-            << current.circulation - segmentReference.circulation << ','
-            << current.linearImpulseX - segmentReference.linearImpulseX << ','
-            << current.linearImpulseY - segmentReference.linearImpulseY << ','
-            << current.angularImpulse - segmentReference.angularImpulse << ','
-            << current.hamiltonian - segmentReference.hamiltonian << ',' << removedPairs << ','
-            << removedUpperPairs << ',' << reinjectedPairs << '\n';
+void DiagnosticsWriter::write(double time, std::size_t frame, const DiagnosticsSample &sample) {
+    output_ << time << ',' << frame;
+    for (const auto *invariants : {&sample.current, &sample.globalDelta, &sample.segmentDelta}) {
+        output_ << ',' << invariants->circulation << ',' << invariants->linearImpulseX << ','
+                << invariants->linearImpulseY << ',' << invariants->angularImpulse << ','
+                << invariants->hamiltonian;
+    }
+    output_ << ',' << sample.dipoles.removedPairs << ',' << sample.dipoles.removedUpperPairs << ','
+            << sample.dipoles.reinjectedPairs << '\n';
     output_.flush();
     if (!output_)
         throw std::runtime_error("failed while writing diagnostics output");
@@ -80,7 +85,8 @@ void writeRecord(const std::filesystem::path &path, const SimParams &params,
         return value.empty() ? std::string{}
                              : std::filesystem::absolute(value).lexically_normal().string();
     };
-    const auto temporary = std::filesystem::path(path.string() + ".tmp");
+    const TemporaryOutput staging(path);
+    const auto temporary = staging.path();
     std::ofstream output(temporary, std::ios::trunc);
     if (!output)
         throw std::runtime_error("cannot write run record: " + temporary.string());
@@ -140,8 +146,8 @@ void writeRunProvenance(const SimParams &params, const std::string &parameterFil
                         const std::string &backend, const std::string &runtimeDetails,
                         double startTime, std::size_t startFrame, bool restarting,
                         std::size_t startingPopulation, double startingTimeStep) {
-    const std::filesystem::path root = runPaths(params).directory;
-    const auto segments = root / "segments";
+    const RunPaths paths = runPaths(params);
+    const auto &segments = paths.segments;
     std::filesystem::create_directories(segments);
     std::filesystem::path segment;
     for (std::size_t index = 1;; ++index) {
@@ -154,37 +160,31 @@ void writeRunProvenance(const SimParams &params, const std::string &parameterFil
     std::filesystem::copy_file(parameterFile, segment / "input_parameters.txt");
     writeRecord(segment / "resolved_parameters.txt", params, parameterFile, backend, runtimeDetails,
                 startTime, startFrame, restarting, segment, startingPopulation, startingTimeStep);
-    writeRecord(root / "resolved_parameters.txt", params, parameterFile, backend, runtimeDetails,
-                startTime, startFrame, restarting, segment, startingPopulation, startingTimeStep);
+    writeRecord(paths.resolvedParameters, params, parameterFile, backend, runtimeDetails, startTime,
+                startFrame, restarting, segment, startingPopulation, startingTimeStep);
 }
-void printDiagnostics(double time, std::size_t steps, const Invariants &current,
-                      const Invariants &initial, BoundaryKind boundary,
-                      const Invariants &segmentReference, std::size_t removedPairs,
-                      std::size_t removedUpperPairs, std::size_t reinjectedPairs) {
+void printDiagnostics(double time, std::size_t steps, BoundaryKind boundary,
+                      const DiagnosticsSample &sample) {
+    const auto &[current, globalDelta, segmentDelta, dipoles] = sample;
     std::cout << std::setprecision(10) << "time=" << time << " steps=" << steps
               << " circulation=" << current.circulation
-              << " dCirculation=" << current.circulation - initial.circulation
-              << " segmentDCirculation=" << current.circulation - segmentReference.circulation
-              << " H=" << current.hamiltonian
-              << " dH=" << current.hamiltonian - initial.hamiltonian
-              << " segmentDH=" << current.hamiltonian - segmentReference.hamiltonian;
+              << " dCirculation=" << globalDelta.circulation
+              << " segmentDCirculation=" << segmentDelta.circulation << " H=" << current.hamiltonian
+              << " dH=" << globalDelta.hamiltonian << " segmentDH=" << segmentDelta.hamiltonian;
 
     if (boundary == BoundaryKind::infinite || boundary == BoundaryKind::periodic_x ||
         boundary == BoundaryKind::periodic) {
-        std::cout << " Ix=" << current.linearImpulseX
-                  << " dIx=" << current.linearImpulseX - initial.linearImpulseX
-                  << " segmentDIx=" << current.linearImpulseX - segmentReference.linearImpulseX
-                  << " Iy=" << current.linearImpulseY
-                  << " dIy=" << current.linearImpulseY - initial.linearImpulseY
-                  << " segmentDIy=" << current.linearImpulseY - segmentReference.linearImpulseY;
+        std::cout << " Ix=" << current.linearImpulseX << " dIx=" << globalDelta.linearImpulseX
+                  << " segmentDIx=" << segmentDelta.linearImpulseX
+                  << " Iy=" << current.linearImpulseY << " dIy=" << globalDelta.linearImpulseY
+                  << " segmentDIy=" << segmentDelta.linearImpulseY;
     }
     if (boundary == BoundaryKind::infinite || boundary == BoundaryKind::disk) {
-        std::cout << " L=" << current.angularImpulse
-                  << " dL=" << current.angularImpulse - initial.angularImpulse
-                  << " segmentDL=" << current.angularImpulse - segmentReference.angularImpulse;
+        std::cout << " L=" << current.angularImpulse << " dL=" << globalDelta.angularImpulse
+                  << " segmentDL=" << segmentDelta.angularImpulse;
     }
-    std::cout << " removedPairs=" << removedPairs
-              << " removedUpperPairs=" << removedUpperPairs
-              << " reinjectedPairs=" << reinjectedPairs << '\n'
+    std::cout << " removedPairs=" << dipoles.removedPairs
+              << " removedUpperPairs=" << dipoles.removedUpperPairs
+              << " reinjectedPairs=" << dipoles.reinjectedPairs << '\n'
               << std::flush;
 }

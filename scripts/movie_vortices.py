@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from pathlib import Path
 
 import matplotlib.animation as animation
@@ -15,9 +16,9 @@ from point_vortex_plotting import (
     axis_limits,
     display_coordinates,
     draw_boundary,
+    iter_trajectory,
     marker_areas,
     read_parameters,
-    read_trajectory,
     repository_root,
     resolve_domain,
     select_frames,
@@ -65,9 +66,9 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--title", default="Point-vortex dynamics")
     parser.add_argument("--no-tex", action="store_true", help="disable external LaTeX text")
     args = parser.parse_args()
-    if args.stride < 1 or args.fps <= 0.0 or args.dpi < 1:
+    if args.stride < 1 or not math.isfinite(args.fps) or args.fps <= 0.0 or args.dpi < 1:
         parser.error("stride, fps, and dpi must be positive")
-    if not (0.0 < args.marker_min <= args.marker_max):
+    if not (0.0 < args.marker_min <= args.marker_max < math.inf):
         parser.error("marker sizes require 0 < --marker-min <= --marker-max")
     return args
 
@@ -82,7 +83,7 @@ def main() -> None:
     trajectory_path = args.input or args.run_dir / "trajectory.csv"
     parameter_path = args.parameters or args.run_dir / "resolved_parameters.txt"
     output_path = args.output or args.run_dir / "figures/vortices.mp4"
-    if trajectory_path.resolve() == output_path.resolve():
+    if output_path.exists() and trajectory_path.samefile(output_path):
         raise ValueError("movie output must differ from the trajectory input")
 
     use_plot_style(not args.no_tex)
@@ -97,18 +98,31 @@ def main() -> None:
         x_limits=args.xlim,
         y_limits=args.ylim,
     )
-    trajectory = read_trajectory(trajectory_path)
     selected = select_frames(
-        trajectory,
+        (frame.frame for frame in iter_trajectory(trajectory_path)),
         args.frames if args.frames else None,
         start=args.start,
         stop=args.stop,
         stride=args.stride,
     )
-    configurations = [trajectory[frame] for frame in selected]
-    x_limits, y_limits = axis_limits(configurations, domain)
+    selected_labels = set(selected)
+
+    def selected_frames():
+        for frame in iter_trajectory(trajectory_path):
+            if frame.frame in selected_labels:
+                yield frame
+
+    # Explicit labels may request a different playback order from the CSV.
+    configurations = selected_frames
+    if selected != sorted(selected):
+        by_label = {frame.frame: frame for frame in selected_frames()}
+
+        def configurations():
+            return (by_label[label] for label in selected)
+
+    x_limits, y_limits = axis_limits(configurations(), domain)
     global_strength = max(
-        (float(np.max(np.abs(frame.circulation))) for frame in configurations),
+        (float(np.max(np.abs(frame.circulation))) for frame in configurations()),
         default=0.0,
     )
 
@@ -122,8 +136,9 @@ def main() -> None:
     axis.legend(loc="upper right", frameon=False)
     title = axis.set_title("")
 
-    def update(index: int):
-        frame = configurations[index]
+    artists = positive, negative, zero, title
+
+    def update(frame):
         x, y = display_coordinates(frame, domain)
         gamma = frame.circulation
         sizes = marker_areas(
@@ -144,12 +159,15 @@ def main() -> None:
         title.set_text(
             rf"{args.title}: frame {frame.frame}, $t={frame.time:.6g}$, $N={frame.x.size}$"
         )
-        return positive, negative, zero, title
+        return artists
 
     movie = animation.FuncAnimation(
         fig,
         update,
-        frames=len(configurations),
+        frames=configurations,
+        init_func=lambda: artists,
+        save_count=len(selected),
+        cache_frame_data=False,
         interval=1000.0 / args.fps,
         blit=False,
     )

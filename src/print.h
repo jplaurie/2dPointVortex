@@ -1,6 +1,7 @@
 #ifndef POINT_VORTEX_PRINT_H
 #define POINT_VORTEX_PRINT_H
 #include "compute.h"
+#include "dipole.h"
 #include "params.h"
 #include "vortex.h"
 #include <fstream>
@@ -14,23 +15,28 @@ class TrajectoryWriter {
   private:
     std::ofstream output_;
 };
+struct DiagnosticsSample {
+    Invariants current;
+    Invariants globalDelta;
+    Invariants segmentDelta;
+    DipoleCounts dipoles;
+};
+
+DiagnosticsSample makeDiagnosticsSample(const Invariants &current, const Invariants &initial,
+                                        const Invariants &segmentReference, DipoleCounts dipoles);
+
 class DiagnosticsWriter {
   public:
-    DiagnosticsWriter(const std::string &filename, const Invariants &initial, bool overwrite);
-    void write(double time, std::size_t frame, const Invariants &current,
-               const Invariants &segmentReference, std::size_t removedPairs,
-               std::size_t removedUpperPairs, std::size_t reinjectedPairs);
+    DiagnosticsWriter(const std::string &filename, bool overwrite);
+    void write(double time, std::size_t frame, const DiagnosticsSample &sample);
 
   private:
     std::ofstream output_;
-    Invariants initial_;
 };
 void writeRunProvenance(const SimParams &params, const std::string &parameterFile,
                         const std::string &backend, const std::string &runtimeDetails,
                         double startTime, std::size_t startFrame, bool restarting,
                         std::size_t startingPopulation, double startingTimeStep);
-void printDiagnostics(double time, std::size_t steps, const Invariants &current,
-                      const Invariants &initial, BoundaryKind boundary,
-                      const Invariants &segmentReference, std::size_t removedPairs,
-                      std::size_t removedUpperPairs, std::size_t reinjectedPairs);
+void printDiagnostics(double time, std::size_t steps, BoundaryKind boundary,
+                      const DiagnosticsSample &sample);
 #endif

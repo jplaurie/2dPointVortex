@@ -56,6 +56,7 @@ void RungeKuttaIntegrator::rk4Step(VortexSystem &state, double dt, const Velocit
                                               6.0;
     }
     validateVortexArrays(temporary_.x, temporary_.y, state.circulation);
+    kernel.validatePositions(temporary_.x, temporary_.y);
     state.x.swap(temporary_.x);
     state.y.swap(temporary_.y);
 }
@@ -67,12 +68,8 @@ StepResult RungeKuttaIntegrator::dopri5Step(VortexSystem &state, double dt,
     ensureSize(state);
     initial_.x = state.x;
     initial_.y = state.y;
-    static constexpr double b5[7] = {
-        35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0, 0.0};
-    static constexpr double b4[7] = {
-        5179.0 / 57600.0, 0.0,       7571.0 / 16695.0, 393.0 / 640.0, -92097.0 / 339200.0,
-        187.0 / 2100.0,   1.0 / 40.0};
-    unsigned rejected = 0;
+    integrator_detail::DopriStepSize stepSize(params.minimumTimeStep, params.maximumTimeStep);
+    constexpr auto weights = integrator_detail::dopriErrorWeights;
     // Dormand--Prince is FSAL: k7 from an accepted step is k1 of the next step.
     if (!fsalValid_)
         kernel.evaluate(initial_.x, initial_.y, state.circulation, stages_[0]);
@@ -83,10 +80,8 @@ StepResult RungeKuttaIntegrator::dopri5Step(VortexSystem &state, double dt,
                 kernel.evaluate(temporary_.x, temporary_.y, state.circulation, stages_[s]);
             }
         } catch (const TrialDomainError &) {
-            if (dt <= params.minimumTimeStep || ++rejected > 32)
-                throw std::runtime_error(
-                    "adaptive integrator could not keep trial stages inside the domain");
-            dt = std::max(params.minimumTimeStep, dt * 0.2);
+            dt = stepSize.retry(
+                dt, dt * 0.2, "adaptive integrator could not keep trial stages inside the domain");
             continue;
         }
         double error = 0.0;
@@ -96,8 +91,8 @@ StepResult RungeKuttaIntegrator::dopri5Step(VortexSystem &state, double dt,
             const double x5 = temporary_.x[i], y5 = temporary_.y[i];
             double xError = 0.0, yError = 0.0;
             for (std::size_t s = 0; s < 7; ++s) {
-                xError += dt * (b5[s] - b4[s]) * stages_[s].x[i];
-                yError += dt * (b5[s] - b4[s]) * stages_[s].y[i];
+                xError += dt * weights.values[s] * stages_[s].x[i];
+                yError += dt * weights.values[s] * stages_[s].y[i];
             }
             const double xScale =
                 params.absoluteTolerance +
@@ -111,20 +106,16 @@ StepResult RungeKuttaIntegrator::dopri5Step(VortexSystem &state, double dt,
             error = std::max(error, std::abs(xError) / xScale);
             error = std::max(error, std::abs(yError) / yScale);
         }
-        const double factor =
-            error == 0.0 ? 5.0 : std::clamp(0.9 * std::pow(error, -0.2), 0.2, 5.0);
-        const double suggested =
-            std::clamp(dt * factor, params.minimumTimeStep, params.maximumTimeStep);
+        const double suggested = stepSize.suggest(dt, error);
         if (error <= 1.0) {
             state.x.swap(temporary_.x);
             state.y.swap(temporary_.y);
             stages_[0].x.swap(stages_[6].x);
             stages_[0].y.swap(stages_[6].y);
             fsalValid_ = true;
-            return {dt, suggested, error, rejected};
+            return {dt, suggested, error, stepSize.rejected()};
         }
-        if (dt <= params.minimumTimeStep || ++rejected > 32)
-            throw std::runtime_error("adaptive integrator could not satisfy tolerance");
-        dt = std::max(params.minimumTimeStep, std::min(suggested, dt * 0.9));
+        dt = stepSize.retry(dt, std::min(suggested, dt * 0.9),
+                            "adaptive integrator could not satisfy tolerance");
     }
 }

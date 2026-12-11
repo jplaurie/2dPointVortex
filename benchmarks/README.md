@@ -5,7 +5,7 @@ step performs four direct all-pairs velocity evaluations. The timed interval sta
 backend construction, memory allocation, CUDA context creation/state upload, and warm-up steps.
 The final CUDA download and checksum are also outside the timed interval.
 
-Configure and build all available benchmark executables:
+With MPI and CUDA toolchains available, configure and build the full benchmark suite:
 
 ```bash
 cmake -S . -B build/benchmarks -DCMAKE_BUILD_TYPE=Release
@@ -17,17 +17,20 @@ cmake --build build/benchmarks --parallel --target \
   point_vortex_backend_benchmark_cuda_mixed
 ```
 
-Run five calibrated trials at each problem size and create the README-ready plot:
+Run five calibrated trials at each problem size and plot the results:
 
 ```bash
-python3 benchmarks/run_benchmarks.py --overwrite
-python3 benchmarks/plot_benchmarks.py
+python3 benchmarks/run_benchmarks.py --output benchmarks/local_results.csv \
+  --metadata benchmarks/local_system.json
+python3 benchmarks/plot_benchmarks.py --input benchmarks/local_results.csv \
+  --metadata benchmarks/local_system.json --output-prefix benchmarks/local_scaling
 ```
 
 By default CPU/OpenMP uses one thread per detected physical core, MPI uses the same number of
 single-threaded ranks, CPU serial uses a library compiled without OpenMP, and both CUDA modes use
-one GPU. Override the parallel CPU choices with `--cpu-threads` and `--mpi-ranks`. Raw trials go to
-`results.csv`; machine/build metadata and the exact timing exclusions go to `system.json`.
+one GPU. Override the parallel CPU choices with `--cpu-threads` and `--mpi-ranks`. Use
+`--backends` to restrict the run to the executables you built. The harness writes raw trials to
+the results CSV and machine details, build details, and timing exclusions to the metadata JSON.
 
 The plot's timing panel reports absolute RK4 step time. Its speedup panel is normalized by the
 single-core `CPU serial` backend, which is the conventional baseline for total parallel speedup.
